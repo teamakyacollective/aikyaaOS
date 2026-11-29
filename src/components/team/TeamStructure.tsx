@@ -1,30 +1,18 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { BRAND } from "@/lib/brand";
 import {
-  ACCENT, DEFAULT_ROLES, allClients, allProjects, allRoles,
-  orderedGroups, personPlacements, projectPeopleIds, roleAccent, seedOrg,
+  ACCENT, COUNTRY_FLAGS, DEFAULT_ROLES, allClients, allProjects, allRoles,
+  orderedGroups, personPlacements, projectPeopleIds, roleAccent,
   type Client, type Org, type Person, type Project,
 } from "@/lib/teamData";
 
+type TeamOp = Record<string, unknown> & { op: string };
+
 /* ---------- ids, slugs & routing ---------- */
 const gid = (projId: string, role: string) => `g:${projId}:${role}`;
-function personSlug(name: string) {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") + "-" + Math.random().toString(36).slice(2, 6);
-}
-function allEntityIds(o: Org): Set<string> {
-  const s = new Set<string>();
-  for (const d of o.divisions) { s.add(d.id); for (const c of d.clients) { s.add(c.id); for (const p of c.projects) s.add(p.id); } }
-  return s;
-}
-// "Spring Campaign" -> "spring-campaign", with -2/-3 suffix on collision.
-function uniqueSlug(name: string, o: Org) {
-  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "item";
-  const ids = allEntityIds(o);
-  if (!ids.has(base)) return base;
-  let i = 2; while (ids.has(`${base}-${i}`)) i++; return `${base}-${i}`;
-}
 
 type Route =
   | { level: "overview" }
@@ -44,19 +32,15 @@ function parseHash(): Route {
 }
 
 const AVA_BG = ["#6366f1", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#a855f7", "#ec4899", "#14b8a6"];
-function avaColor(id: string) { let h = 0; for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return AVA_BG[h % AVA_BG.length]; }
+function avaColor(person: { id: string; color?: string }) { if (person.color) return person.color; let h = 0; for (const ch of person.id) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return AVA_BG[h % AVA_BG.length]; }
 function inits(name: string) { return name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase(); }
 
 /* ---------- avatar with graceful photo fallback ---------- */
 function Photo({ person, size = 56, ring }: { person: Person; size?: number; ring?: string }) {
-  const [failed, setFailed] = useState(false);
-  const common = { style: { width: size, height: size }, className: `rounded-full object-cover ring-4 ${ring ?? "ring-white"}` };
-  if (failed)
-    return (
-      <div {...common} className={`${common.className} flex items-center justify-center font-semibold text-white`}
-        style={{ ...common.style, backgroundColor: avaColor(person.id), fontSize: size * 0.34 }}>{inits(person.name)}</div>
-    );
-  return <img {...common} src={`https://i.pravatar.cc/160?img=${person.photo}`} alt={person.name} onError={() => setFailed(true)} />;
+  return (
+    <div className={`flex shrink-0 items-center justify-center rounded-full font-semibold text-white ring-4 ${ring ?? "ring-white"}`}
+      style={{ width: size, height: size, backgroundColor: avaColor(person), fontSize: size * 0.34 }} aria-label={person.name}>{inits(person.name)}</div>
+  );
 }
 function MiniAvatars({ people }: { people: Person[] }) {
   const shown = people.slice(0, 5); const extra = people.length - shown.length;
@@ -100,8 +84,20 @@ type ModalState =
   | { type: "editClient"; clientId: string }
   | null;
 
-export default function TeamStructure() {
-  const [org, setOrg] = useState<Org>(() => seedOrg());
+export default function TeamStructure({ org: initialOrg, canEdit }: { org: Org; canEdit: boolean }) {
+  const router = useRouter();
+  const [org, setOrg] = useState<Org>(initialOrg);
+  useEffect(() => setOrg(initialOrg), [initialOrg]);
+  const [error, setError] = useState<string | null>(null);
+  // Persist an edit; on failure show why and reload the real structure.
+  async function persist(payload: TeamOp): Promise<{ id?: string } | null> {
+    setError(null);
+    const res = await fetch("/api/team", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { setError(data.error ?? `Couldn't save (${res.status}).`); router.refresh(); return null; }
+    router.refresh();
+    return data;
+  }
   const [route, setRoute] = useState<Route>({ level: "overview" });
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [showArchived, setShowArchived] = useState(false);
@@ -187,13 +183,17 @@ export default function TeamStructure() {
       p.groups = p.groups.filter((x) => x.personIds.length > 0 || DEFAULT_ROLES.includes(x.role));
     }
   }
-  function addClient(divisionId: string, name: string, kind: Client["kind"]) {
-    const id = uniqueSlug(name, org);
+  async function addClient(divisionId: string, name: string, kind: Client["kind"]) {
+    const r = await persist({ op: "addClient", divisionId, name, kind });
+    if (!r?.id) return;
+    const id = r.id;
     mutate((o) => { o.divisions.find((d) => d.id === divisionId)?.clients.push({ id, name, kind, projects: [] }); });
     goClient(id); // navigate straight to the new client's page
   }
-  function addProject(clientId: string, name: string, type: string, team: { personId: string; role: string }[]) {
-    const id = uniqueSlug(name, org);
+  async function addProject(clientId: string, name: string, type: string, team: { personId: string; role: string }[]) {
+    const r = await persist({ op: "addProject", clientId, name, type, team });
+    if (!r?.id) return;
+    const id = r.id;
     mutate((o) => { const f = findClient(o, clientId); if (!f) return; f.c.projects.push({ id, name, type, groups: DEFAULT_ROLES.map((role) => ({ role, personIds: [] })) }); team.forEach((t) => addPlacement(o, t.personId, id, t.role)); });
     setExpanded((s) => { const n = new Set(s).add(`c:${clientId}`).add(`p:${id}`); DEFAULT_ROLES.forEach((r) => n.add(gid(id, r))); return n; });
     goProject(clientId, id); // navigate straight to the new project tree page
@@ -316,7 +316,7 @@ export default function TeamStructure() {
           </div>
           <MenuPanel k={id} archived={!!project.archived}
             onEdit={() => setModal({ type: "editProject", projectId: project.id })}
-            onArchive={() => mutate((o) => { const f = findProject(o, project.id); if (f) f.p.archived = !f.p.archived; })} />
+            onArchive={async () => { if (await persist({ op: "archiveProject", projectId: project.id, archived: !project.archived })) mutate((o) => { const f = findProject(o, project.id); if (f) f.p.archived = !f.p.archived; }); }} />
         </div>
         {open && <ul>{groups.map((grp) => <RolePillNode key={grp.role} project={project} role={grp.role} personIds={grp.personIds} />)}</ul>}
       </li>
@@ -394,7 +394,7 @@ export default function TeamStructure() {
                     </div>
                   </button>
                   <div className="absolute right-3 top-3"><MenuBtn k={cid} /></div>
-                  <MenuPanel k={cid} archived={!!c.archived} onEdit={() => setModal({ type: "editClient", clientId: c.id })} onArchive={() => mutate((o) => { const f = findClient(o, c.id); if (f) f.c.archived = !f.c.archived; })} />
+                  <MenuPanel k={cid} archived={!!c.archived} onEdit={() => setModal({ type: "editClient", clientId: c.id })} onArchive={async () => { if (await persist({ op: "archiveClient", clientId: c.id, archived: !c.archived })) mutate((o) => { const f = findClient(o, c.id); if (f) f.c.archived = !f.c.archived; }); }} />
                 </div>
               );
             })}
@@ -408,7 +408,7 @@ export default function TeamStructure() {
     const projs = shownProjects(c); const cid = `c:${c.id}`;
     return (
       <div>
-        {c.archived && <ArchivedBanner kind="client" onRestore={() => mutate((o) => { const f = findClient(o, c.id); if (f) f.c.archived = false; })} />}
+        {c.archived && <ArchivedBanner kind="client" onRestore={async () => { if (await persist({ op: "archiveClient", clientId: c.id, archived: false })) mutate((o) => { const f = findClient(o, c.id); if (f) f.c.archived = false; }); }} />}
         <div ref={scrollRef} className="-mx-5 overflow-x-auto px-5 pb-6 md:-mx-10 md:px-10">
           <div className="orgtree min-w-max md:mx-auto md:w-max">
             <ul>
@@ -428,7 +428,7 @@ export default function TeamStructure() {
                     </div>
                     <div className="mt-2 border-t border-slate-200 pt-2"><AddBtn label="Add project" onClick={() => setModal({ type: "addProject", clientId: c.id })} /></div>
                   </div>
-                  <MenuPanel k={cid} archived={!!c.archived} onEdit={() => setModal({ type: "editClient", clientId: c.id })} onArchive={() => mutate((o) => { const f = findClient(o, c.id); if (f) f.c.archived = !f.c.archived; })} />
+                  <MenuPanel k={cid} archived={!!c.archived} onEdit={() => setModal({ type: "editClient", clientId: c.id })} onArchive={async () => { if (await persist({ op: "archiveClient", clientId: c.id, archived: !c.archived })) mutate((o) => { const f = findClient(o, c.id); if (f) f.c.archived = !f.c.archived; }); }} />
                 </div>
                 {projs.length > 0
                   ? <ul>{projs.map((p) => <ProjectNode key={p.id} project={p} clientId={c.id} variant="branch" />)}</ul>
@@ -444,7 +444,7 @@ export default function TeamStructure() {
   function renderProject(p: Project, c: Client) {
     return (
       <div>
-        {p.archived && <ArchivedBanner kind="project" onRestore={() => mutate((o) => { const f = findProject(o, p.id); if (f) f.p.archived = false; })} />}
+        {p.archived && <ArchivedBanner kind="project" onRestore={async () => { if (await persist({ op: "archiveProject", projectId: p.id, archived: false })) mutate((o) => { const f = findProject(o, p.id); if (f) f.p.archived = false; }); }} />}
         <div ref={scrollRef} className="-mx-5 overflow-x-auto px-5 pb-6 md:-mx-10 md:px-10">
           <div className="orgtree min-w-max md:mx-auto md:w-max">
             {/* ProjectNode already renders its own <li> */}
@@ -538,6 +538,16 @@ export default function TeamStructure() {
         </div>
       </div>
 
+      {error && (
+        <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-[13px] text-rose-700">
+          <span>{error}</span>
+          <button onClick={() => setError(null)} className="text-rose-500 hover:text-rose-700" aria-label="Dismiss">✕</button>
+        </div>
+      )}
+      {!canEdit && (
+        <p className="mb-4 rounded-xl bg-slate-100 px-4 py-2.5 text-[12px] text-slate-500">You can view the whole structure. Leads and CEO/Ops can change it; project PMs can manage their own team.</p>
+      )}
+
       {/* page content */}
       {route.level === "overview" && renderOverview()}
       {route.level === "division" && (curDivision ? renderDivision(curDivision) : <NotFound what="Division" />)}
@@ -556,21 +566,29 @@ export default function TeamStructure() {
       {/* Modals */}
       {modal?.type === "add" && (
         <AddPersonModal org={org} projects={projectsFlat} roles={roles} ctx={modal} onClose={() => setModal(null)}
-          onSave={(p, targets) => { mutate((o) => { o.people[p.id] = p; targets.forEach((t) => addPlacement(o, p.id, t.projectId, t.role)); }); setModal(null); setHighlight(p.id); setSelected(p.id); }} />
+          onSave={async (personId, targets) => {
+            for (const t of targets) if (!(await persist({ op: "addPlacement", projectId: t.projectId, userId: personId, role: t.role }))) return;
+            mutate((o) => { targets.forEach((t) => addPlacement(o, personId, t.projectId, t.role)); }); setModal(null); setHighlight(personId); setSelected(personId);
+          }} />
       )}
       {modal?.type === "edit" && org.people[modal.personId] && (
         <EditPersonModal person={org.people[modal.personId]} onClose={() => setModal(null)}
-          onSave={(patch) => { const pid = modal.personId; mutate((o) => { Object.assign(o.people[pid], patch); }); setModal(null); }} />
+          onSave={async (patch) => { const pid = modal.personId; if (!(await persist({ op: "editPerson", userId: pid, ...patch }))) return; mutate((o) => { Object.assign(o.people[pid], patch, patch.country !== undefined ? { flag: COUNTRY_FLAGS[patch.country] ?? (patch.country ? "🌐" : "") } : {}); }); setModal(null); }} />
       )}
       {modal?.type === "reassign" && (
         <ReassignModal org={org} projects={projectsFlat} roles={roles} from={modal.from} personName={org.people[modal.personId]?.name ?? ""} onClose={() => setModal(null)}
-          onSave={(target, move) => { const m = modal; mutate((o) => { if (move) removePlacement(o, m.personId, m.from.projectId, m.from.role); addPlacement(o, m.personId, target.projectId, target.role); }); setModal(null); }} />
+          onSave={async (target, move) => {
+            const m = modal;
+            if (!(await persist({ op: "addPlacement", projectId: target.projectId, userId: m.personId, role: target.role }))) return;
+            if (move && !(await persist({ op: "removePlacement", projectId: m.from.projectId, userId: m.personId, role: m.from.role }))) return;
+            mutate((o) => { if (move) removePlacement(o, m.personId, m.from.projectId, m.from.role); addPlacement(o, m.personId, target.projectId, target.role); }); setModal(null);
+          }} />
       )}
       {modal?.type === "remove" && (
         <ConfirmModal title="Remove from project"
           body={<>Remove <b className="text-slate-800">{org.people[modal.personId]?.name}</b> from <b className="text-slate-800">{modal.projectName}</b>? Their profile stays in other projects.</>}
           confirmLabel="Remove" onCancel={() => setModal(null)}
-          onConfirm={() => { const m = modal; mutate((o) => removePlacement(o, m.personId, m.projectId, m.role)); setModal(null); }} />
+          onConfirm={async () => { const m = modal; setModal(null); if (await persist({ op: "removePlacement", projectId: m.projectId, userId: m.personId, role: m.role })) mutate((o) => removePlacement(o, m.personId, m.projectId, m.role)); }} />
       )}
       {modal?.type === "addClient" && (
         <AddClientModal divisionName={org.divisions.find((d) => d.id === modal.divisionId)?.name ?? ""} onClose={() => setModal(null)}
@@ -582,11 +600,11 @@ export default function TeamStructure() {
       )}
       {modal?.type === "editProject" && findProject(org, modal.projectId) && (
         <EditProjectModal project={findProject(org, modal.projectId)!.p} onClose={() => setModal(null)}
-          onSave={(patch) => { const pid = modal.projectId; mutate((o) => { const f = findProject(o, pid); if (f) Object.assign(f.p, patch); }); setModal(null); }} />
+          onSave={async (patch) => { const pid = modal.projectId; if (!(await persist({ op: "editProject", projectId: pid, name: patch.name, type: patch.type ?? "" }))) return; mutate((o) => { const f = findProject(o, pid); if (f) Object.assign(f.p, patch); }); setModal(null); }} />
       )}
       {modal?.type === "editClient" && findClient(org, modal.clientId) && (
         <EditClientModal client={findClient(org, modal.clientId)!.c} onClose={() => setModal(null)}
-          onSave={(patch) => { const cid = modal.clientId; mutate((o) => { const f = findClient(o, cid); if (f) Object.assign(f.c, patch); }); setModal(null); }} />
+          onSave={async (patch) => { const cid = modal.clientId; if (!(await persist({ op: "editClient", clientId: cid, ...patch }))) return; mutate((o) => { const f = findClient(o, cid); if (f) Object.assign(f.c, patch); }); setModal(null); }} />
       )}
     </div>
   );
@@ -673,18 +691,6 @@ function ModalShell({ title, children, onClose }: { title: string; children: Rea
   );
 }
 
-function PhotoPicker({ value, onFile, name }: { value: string | null; onFile: (url: string) => void; name: string }) {
-  return (
-    <label className="flex cursor-pointer items-center gap-3">
-      <span className="relative flex h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-slate-100 ring-2 ring-white">
-        {value ? <img src={value} alt="" className="h-full w-full object-cover" /> : <span className="text-[12px] font-semibold text-slate-500">{name ? inits(name) : "?"}</span>}
-      </span>
-      <span className="btn-subtle text-[12px]">Upload photo</span>
-      <input type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(URL.createObjectURL(f)); }} />
-    </label>
-  );
-}
-
 function RoleSelect({ roles, value, onChange, placeholder = "Select role", createLabel = "New name" }: { roles: string[]; value: string; onChange: (v: string) => void; placeholder?: string; createLabel?: string }) {
   const [creating, setCreating] = useState(false);
   if (creating)
@@ -708,28 +714,31 @@ function RoleSelect({ roles, value, onChange, placeholder = "Select role", creat
 function AddPersonModal({ org, projects, roles, ctx, onClose, onSave }: {
   org: Org; projects: ReturnType<typeof allProjects>; roles: string[];
   ctx: { projectId?: string; role?: string; divisionId?: string };
-  onClose: () => void; onSave: (p: Person, targets: { projectId: string; role: string }[]) => void;
+  onClose: () => void; onSave: (personId: string, targets: { projectId: string; role: string }[]) => void | Promise<void>;
 }) {
-  const [name, setName] = useState("");
+  const [personId, setPersonId] = useState("");
   const [role, setRole] = useState(ctx.role ?? "");
-  const [photo, setPhoto] = useState<string | null>(null);
-  const [country, setCountry] = useState("India");
+  const [busy, setBusy] = useState(false);
   const scoped = ctx.divisionId ? projects.filter((p) => p.divisionId === ctx.divisionId) : projects;
   const [sel, setSel] = useState<Set<string>>(new Set(ctx.projectId ? [ctx.projectId] : []));
-  const valid = name.trim() && role.trim() && sel.size > 0;
-  function save() {
-    const p: Person = { id: personSlug(name), name: name.trim(), title: role.trim(), country, flag: FLAGS[country] ?? "🌐", photo: Math.floor(Math.random() * 70) + 1, tasks: 0 };
-    onSave(p, Array.from(sel).map((projectId) => ({ projectId, role: role.trim() })));
+  const valid = personId && role.trim() && sel.size > 0;
+  const people = Object.values(org.people).sort((a, b) => a.name.localeCompare(b.name));
+  async function save() {
+    setBusy(true);
+    await onSave(personId, Array.from(sel).map((projectId) => ({ projectId, role: role.trim() })));
+    setBusy(false);
   }
   return (
-    <ModalShell title="Add person" onClose={onClose}>
+    <ModalShell title="Add person to a project" onClose={onClose}>
       <div className="space-y-4">
-        <PhotoPicker value={photo} onFile={setPhoto} name={name} />
-        <div><label className="label">Name</label><input className="input" placeholder="e.g. Aarav Sharma" value={name} onChange={(e) => setName(e.target.value)} /></div>
-        <div><label className="label">Role</label><RoleSelect roles={roles} value={role} onChange={setRole} /></div>
-        <div><label className="label">Country</label>
-          <select className="input" value={country} onChange={(e) => setCountry(e.target.value)}>{Object.keys(FLAGS).map((c) => <option key={c} value={c}>{c} {FLAGS[c]}</option>)}</select>
+        <div><label className="label">Person</label>
+          <select className="input" value={personId} onChange={(e) => setPersonId(e.target.value)}>
+            <option value="" disabled>Select a teammate</option>
+            {people.map((p) => <option key={p.id} value={p.id}>{p.name}{p.title ? ` · ${p.title}` : ""}</option>)}
+          </select>
+          <p className="mt-1 text-xs text-slate-400">New teammate? Create their account in <a href="/admin?tab=users" className="text-brand-600 hover:underline">Admin → Users</a> first.</p>
         </div>
+        <div><label className="label">Role</label><RoleSelect roles={roles} value={role} onChange={setRole} /></div>
         <div>
           <label className="label">Assign to projects</label>
           <div className="max-h-44 space-y-1 overflow-y-auto rounded-xl border border-slate-200 p-1.5">
@@ -743,7 +752,7 @@ function AddPersonModal({ org, projects, roles, ctx, onClose, onSave }: {
         </div>
         <div className="flex justify-end gap-2 pt-1">
           <button className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn-primary" disabled={!valid} onClick={save}>Add person</button>
+          <button className="btn-primary" disabled={!valid || busy} onClick={save}>{busy ? "Saving…" : "Add person"}</button>
         </div>
       </div>
     </ModalShell>
@@ -753,16 +762,21 @@ function AddPersonModal({ org, projects, roles, ctx, onClose, onSave }: {
 function EditPersonModal({ person, onClose, onSave }: { person: Person; onClose: () => void; onSave: (patch: Partial<Person>) => void }) {
   const [name, setName] = useState(person.name);
   const [title, setTitle] = useState(person.title);
-  const [photo, setPhoto] = useState<string | null>(null);
+  const [country, setCountry] = useState(person.country);
   return (
     <ModalShell title="Edit profile" onClose={onClose}>
       <div className="space-y-4">
-        <PhotoPicker value={photo} onFile={setPhoto} name={name} />
         <div><label className="label">Name</label><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></div>
         <div><label className="label">Role / title</label><input className="input" value={title} onChange={(e) => setTitle(e.target.value)} /></div>
+        <div><label className="label">Country</label>
+          <select className="input" value={country} onChange={(e) => setCountry(e.target.value)}>
+            <option value="">—</option>
+            {Object.keys(COUNTRY_FLAGS).map((c) => <option key={c} value={c}>{c} {COUNTRY_FLAGS[c]}</option>)}
+          </select>
+        </div>
         <div className="flex justify-end gap-2 pt-1">
           <button className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn-primary" disabled={!name.trim()} onClick={() => onSave({ name: name.trim(), title: title.trim() })}>Save</button>
+          <button className="btn-primary" disabled={!name.trim()} onClick={() => onSave({ name: name.trim(), title: title.trim(), country })}>Save</button>
         </div>
       </div>
     </ModalShell>
@@ -940,7 +954,4 @@ function EditClientModal({ client, onClose, onSave }: { client: Client; onClose:
   );
 }
 
-const FLAGS: Record<string, string> = {
-  India: "🇮🇳", "United Arab Emirates": "🇦🇪", Singapore: "🇸🇬", "United Kingdom": "🇬🇧",
-  "United States": "🇺🇸", Canada: "🇨🇦", Australia: "🇦🇺", Germany: "🇩🇪",
-};
+

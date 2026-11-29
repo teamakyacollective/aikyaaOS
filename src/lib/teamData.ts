@@ -1,6 +1,7 @@
 // Team Structure — org model + helpers.
-// Client-side model: one person registry, many placements, so the same
-// profile can appear across several projects and divisions.
+// One person registry, many placements, so the same profile can appear
+// across several projects and divisions. Loaded from the database by
+// src/lib/teamServer.ts; edits go through /api/team.
 
 export type AccentKey = "orange" | "violet" | "emerald" | "sky" | "indigo" | "amber" | "fuchsia" | "brand";
 
@@ -10,8 +11,9 @@ export type Person = {
   title: string;
   country: string;
   flag: string;
-  photo: number; // pravatar index
-  tasks: number;
+  color: string; // avatar colour
+  tasks: number; // open tasks assigned
+  email?: string;
 };
 
 export type Group = { role: string; personIds: string[] };
@@ -116,21 +118,9 @@ export function allProjects(org: Org): { id: string; name: string; divisionId: s
   return out;
 }
 
-// ---- Starter structure ------------------------------------------------------
-// Ships empty on purpose. Add your own divisions below (or leave the three
-// generic ones), then add clients, projects, and people from the Team screen.
+export const DIVISION_ACCENTS: AccentKey[] = ["sky", "violet", "emerald", "amber", "fuchsia", "indigo", "orange", "brand"];
 
-const PEOPLE: Person[] = [];
-
-const DIVISIONS: Division[] = [
-  { id: "services", name: "Client Services", accent: "sky", clients: [] },
-  { id: "products", name: "Products", accent: "violet", clients: [] },
-  { id: "internal", name: "Internal", accent: "emerald", clients: [] },
-];
-
-export function seedOrg(): Org {
-  const people: Record<string, Person> = {};
-  for (const p of PEOPLE) people[p.id] = p;
-  // deep clone divisions so state mutations don't touch the seed
-  return { people, divisions: JSON.parse(JSON.stringify(DIVISIONS)) };
-}
+export const COUNTRY_FLAGS: Record<string, string> = {
+  India: "🇮🇳", "United Arab Emirates": "🇦🇪", Singapore: "🇸🇬", "United Kingdom": "🇬🇧",
+  "United States": "🇺🇸", Canada: "🇨🇦", Australia: "🇦🇺", Germany: "🇩🇪",
+};
