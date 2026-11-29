@@ -1,7 +1,8 @@
 // Data model.
-// SQLite for dev; the schema is Postgres-compatible — switch the datasource
-// provider + DATABASE_URL for production. Enum-like fields are strings with
-// app-level constants (src/lib/constants.ts) so the schema works on both.
+// PostgreSQL in every environment (see docker-compose.yml for local dev).
+// Schema changes go through migrations: `npm run db:migrate` locally,
+// `npm run db:deploy` in production. Enum-like fields are strings with
+// app-level constants (src/lib/constants.ts).
 //
 // Non-negotiable constraints enforced here and in the service layer:
 //   - Task.dueDate NOT NULL, exactly one assignee
@@ -14,7 +15,7 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -377,6 +378,8 @@ model User {
   notifications      Notification[]
   projectMemberships ProjectMember[]
   resourceLinks      ResourceLink[]
+  passwordResets     PasswordResetToken[]
+  passwordChangedAt  DateTime?
 }
 
 // The Links hub: one place for every link the team lives in — Drive folders,
@@ -414,6 +417,28 @@ model Session {
   token     String   @unique
   expiresAt DateTime
   createdAt DateTime @default(now())
+}
+
+// One-time password reset links. Only the SHA-256 of the token is stored.
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// Failed sign-in attempts, used for rate limiting (works across instances).
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  key       String // "email:<address>" or "ip:<address>"
+  createdAt DateTime @default(now())
+
+  @@index([key, createdAt])
 }
 
 // "When [deadline event] then [action]" — configurable per scope.

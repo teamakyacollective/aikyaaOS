@@ -32,10 +32,16 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? "changeme123";
 const db = new PrismaClient();
 
 async function main() {
+  if (process.env.NODE_ENV === "production" && ["changeme123", "change-me", ""].includes(ADMIN_PASSWORD)) {
+    throw new Error("Set ADMIN_PASSWORD (at least 10 characters) before running setup in production.");
+  }
+  if (ADMIN_PASSWORD.length < 10 && process.env.NODE_ENV === "production") {
+    throw new Error("ADMIN_PASSWORD must be at least 10 characters.");
+  }
   const existing = await db.company.findFirst();
   if (existing) {
     console.log("Setup skipped — a company already exists.");
-    console.log("To start over, delete prisma/dev.db and run `npm run db:setup` again.");
+    console.log("To start over on a dev database, run `npm run db:reset`.");
     return;
   }
 
