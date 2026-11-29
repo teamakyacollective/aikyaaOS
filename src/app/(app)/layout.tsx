@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import Sidebar, { type NavItem } from "@/components/Sidebar";
-import { pendingApprovalCount } from "@/lib/approvalsData";
+import { pendingApprovalCount } from "@/lib/approvalsServer";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await getSessionUser();
@@ -17,10 +17,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   items.push({ href: "/projects", label: "Projects", icon: "▤" });
   items.push({ href: "/clients", label: "Businesses", icon: "▦" });
   items.push({ href: "/team", label: "Team", icon: "◈" });
-  if (user.isCeo || user.isLead) {
-    const pending = pendingApprovalCount();
-    items.push({ href: "/approvals", label: pending > 0 ? `Approvals (${pending})` : "Approvals", icon: "✓" });
-  }
+  const pending = await pendingApprovalCount(user);
+  items.push({ href: "/approvals", label: pending > 0 ? `Approvals (${pending})` : "Approvals", icon: "✓" });
   if (user.isCeo || user.isLead || user.isSales) items.push({ href: "/deals", label: "Deals", icon: "◇" });
   if (user.isCeo || user.isLead) items.push({ href: "/workload", label: "Workload", icon: "▥" });
   if (user.isCeo || user.isFinance) items.push({ href: "/invoices", label: "Money", icon: "$" });

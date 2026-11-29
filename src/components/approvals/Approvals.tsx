@@ -1,20 +1,30 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
-  CLIENT_COLOR, ME, NOW, canNudge, fmtDate, seedHistory, seedPending, seedRequested, waitLabel, whenLabel,
-  type Approval, type Decision, type Kind, type Requested,
+  canNudge, clientColor, fmtDate, waitLabel, whenLabel,
+  type Approval, type ApprovalsData, type Decision, type Kind, type Requested,
 } from "@/lib/approvalsData";
 
+async function post(url: string, payload: unknown) {
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `Failed (${res.status})`);
+  return data;
+}
+
 /* ---------- atoms ---------- */
-function Avatar({ photo, name, size = 26 }: { photo: number; name: string; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  const cls = "rounded-full object-cover ring-2 ring-white";
-  if (failed) return <div className={`${cls} flex items-center justify-center bg-indigo-500 font-semibold text-white`} style={{ width: size, height: size, fontSize: size * 0.4 }}>{name.split(" ").map((p) => p[0]).slice(0, 2).join("")}</div>;
-  return <img className={cls} style={{ width: size, height: size }} src={`https://i.pravatar.cc/120?img=${photo}`} alt={name} onError={() => setFailed(true)} />;
+function Avatar({ color, name, size = 26 }: { color: string; name: string; size?: number }) {
+  return (
+    <div className="flex shrink-0 items-center justify-center rounded-full font-semibold text-white ring-2 ring-white" style={{ width: size, height: size, backgroundColor: color, fontSize: size * 0.4 }} aria-label={name}>
+      {name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase()}
+    </div>
+  );
 }
 function ClientTag({ client }: { client: string }) {
-  return <span className="inline-flex items-center gap-1.5 text-[12px] text-slate-500"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: CLIENT_COLOR[client] ?? "#8a8a95" }} />{client}</span>;
+  if (!client) return null;
+  return <span className="inline-flex items-center gap-1.5 text-[12px] text-slate-500"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: clientColor(client) }} />{client}</span>;
 }
 function StageArrow({ from, to }: { from?: string; to?: string }) {
   if (!from || !to) return null;
@@ -31,10 +41,11 @@ function AssetChip({ label, type, onClick }: { label: string; type: string; onCl
 const KIND_LABEL: Record<Kind, string> = { stage: "Stage approvals", extension: "Extensions", ticket: "Tickets" };
 
 /* ================================================================= */
-export default function Approvals() {
-  const [pending, setPending] = useState<Approval[]>(() => seedPending());
-  const [requested, setRequested] = useState<Requested[]>(() => seedRequested());
-  const [history, setHistory] = useState<Decision[]>(() => seedHistory());
+export default function Approvals({ data, me }: { data: ApprovalsData; me: string }) {
+  const router = useRouter();
+  const [pending, setPending] = useState<Approval[]>(data.pending);
+  const [requested, setRequested] = useState<Requested[]>(data.requested);
+  const [history, setHistory] = useState<Decision[]>(data.history);
   const [tab, setTab] = useState<"pending" | "requested" | "history">("pending");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [rejecting, setRejecting] = useState<string | null>(null);
@@ -42,7 +53,7 @@ export default function Approvals() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<{ id: number; msg: string }[]>([]);
 
-  function toast(msg: string) { const id = Math.floor(NOW.getTime() % 1e6) + toasts.length + Math.floor(performance.now()); setToasts((t) => [...t, { id, msg }]); setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 2600); }
+  function toast(msg: string) { const id = Date.now() + toasts.length + Math.floor(performance.now()); setToasts((t) => [...t, { id, msg }]); setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 2600); }
 
   const staleCount = pending.filter((a) => waitLabel(a.arrivedAt).stale).length;
   const grouped = useMemo(() => {
@@ -52,36 +63,48 @@ export default function Approvals() {
 
   /* ---------- decisions (write to the log) ---------- */
   function logFor(a: Approval, action: "approved" | "rejected", reasonText?: string): Decision {
-    const base = { id: "d-" + a.id + "-" + action, kind: a.kind, title: a.title, client: a.client, decidedAt: NOW.toISOString(), decider: ME.name, action };
+    const base = { id: "d-" + a.id + "-" + action, kind: a.kind, title: a.title, client: a.client, decidedAt: new Date().toISOString(), decider: me, action };
     if (a.kind === "stage") return { ...base, from: a.stage, to: action === "approved" ? a.nextStage : undefined, reason: reasonText };
     if (a.kind === "extension") return { ...base, from: a.oldDate ? fmtDate(a.oldDate) : undefined, to: action === "approved" && a.newDate ? fmtDate(a.newDate) : undefined, reason: reasonText };
     return { ...base, from: "Triaged", to: action === "approved" ? "Approved" : undefined, reason: reasonText };
   }
-  function approve(id: string) {
+  async function approve(id: string) {
     const a = pending.find((x) => x.id === id); if (!a) return;
+    try { await post("/api/approvals", { ids: [id], approve: true }); } catch (e) { toast((e as Error).message); return; }
+    router.refresh();
     setHistory((h) => [logFor(a, "approved"), ...h]);
     setPending((p) => p.filter((x) => x.id !== id));
     setSelected((s) => { const n = new Set(s); n.delete(id); return n; });
     toast(a.kind === "stage" ? `Approved — moved to ${a.nextStage}` : a.kind === "extension" ? `Extension approved — new deadline ${fmtDate(a.newDate!)}` : "Ticket approved");
   }
-  function reject(id: string, reasonText: string) {
+  async function reject(id: string, reasonText: string) {
     const a = pending.find((x) => x.id === id); if (!a) return;
+    try { await post("/api/approvals", { ids: [id], approve: false, reason: reasonText }); } catch (e) { toast((e as Error).message); return; }
+    router.refresh();
     setHistory((h) => [logFor(a, "rejected", reasonText), ...h]);
     setPending((p) => p.filter((x) => x.id !== id));
     setRejecting(null); setReason("");
     toast(`Rejected — ${a.title}`);
   }
-  function approveSelected() {
-    const ids = [...selected]; const items = pending.filter((x) => selected.has(x.id));
+  async function approveSelected() {
+    const ids = [...selected];
+    let results: { id: string; ok: boolean }[] = [];
+    try { results = (await post("/api/approvals", { ids, approve: true })).results; } catch (e) { toast((e as Error).message); return; }
+    const done = new Set(results.filter((r) => r.ok).map((r) => r.id));
+    const items = pending.filter((x) => done.has(x.id));
     setHistory((h) => [...items.map((a) => logFor(a, "approved")), ...h]);
-    setPending((p) => p.filter((x) => !selected.has(x.id)));
+    setPending((p) => p.filter((x) => !done.has(x.id)));
     setSelected(new Set());
-    toast(`Approved ${ids.length} item${ids.length === 1 ? "" : "s"}`);
+    const failed = ids.length - done.size;
+    toast(`Approved ${done.size} item${done.size === 1 ? "" : "s"}${failed ? ` · ${failed} couldn’t be approved` : ""}`);
+    router.refresh();
   }
-  function nudge(id: string) {
-    setRequested((r) => r.map((x) => x.id === id ? { ...x, nudgedAt: NOW.toISOString() } : x));
+  async function nudge(id: string) {
     const it = requested.find((x) => x.id === id);
-    toast(`Reminder sent to ${it?.approver.name ?? "approver"}`);
+    if (!it?.approver.id) return;
+    try { await post("/api/notifications/ping", { userId: it.approver.id, taskId: it.taskId }); } catch (e) { toast((e as Error).message); return; }
+    setRequested((r) => r.map((x) => x.id === id ? { ...x, nudgedAt: new Date().toISOString() } : x));
+    toast(`Reminder sent to ${it.approver.name}`);
   }
 
   const openApproval = openId ? pending.find((a) => a.id === openId) ?? null : null;
@@ -125,7 +148,7 @@ export default function Approvals() {
                       rejecting={rejecting === a.id} reason={reason} setReason={setReason}
                       onOpen={() => setOpenId(a.id)} onApprove={() => approve(a.id)}
                       onStartReject={() => { setRejecting(a.id); setReason(""); }} onCancelReject={() => setRejecting(null)}
-                      onConfirmReject={() => reject(a.id, reason.trim())} onAsset={() => toast(`Opening ${a.asset?.label}`)} />
+                      onConfirmReject={() => reject(a.id, reason.trim())} onAsset={() => {}} />
                   ))}
                 </div>
               </section>
@@ -147,7 +170,7 @@ export default function Approvals() {
                       {r.vertical && <span className="chip bg-slate-100 text-slate-600">{r.vertical}</span>}
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1"><ClientTag client={r.client} />{r.kind === "stage" ? <StageArrow from={r.stage} to={r.nextStage} /> : r.oldDate && <span className="text-[12px] text-slate-500">{fmtDate(r.oldDate)} → <span className="text-slate-700">{fmtDate(r.newDate!)}</span></span>}</div>
-                    <div className="mt-2.5 flex items-center gap-2 text-[12px] text-slate-500"><Avatar photo={r.approver.photo} name={r.approver.name} size={22} />Waiting on <span className="text-slate-700">{r.approver.name}</span> · sent {whenLabel(r.sentAt)}</div>
+                    <div className="mt-2.5 flex items-center gap-2 text-[12px] text-slate-500"><Avatar color={r.approver.color} name={r.approver.name} size={22} />Waiting on <span className="text-slate-700">{r.approver.name}</span> · sent {whenLabel(r.sentAt)}</div>
                   </div>
                   <button disabled={!canNudge(r.nudgedAt)} onClick={() => nudge(r.id)}
                     className="btn-ghost text-[12px] disabled:opacity-40">{canNudge(r.nudgedAt) ? "Nudge" : "Nudged"}</button>
@@ -231,7 +254,7 @@ function ApprovalCard({ a, selected, onToggle, rejecting, reason, setReason, onO
 
       {/* who + context */}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <span className="flex items-center gap-2 text-[12px] text-slate-500"><Avatar photo={a.requester.photo} name={a.requester.name} size={22} /><span className="text-slate-700">{a.requester.name}</span> · {whenLabel(a.arrivedAt)}</span>
+        <span className="flex items-center gap-2 text-[12px] text-slate-500"><Avatar color={a.requester.color} name={a.requester.name} size={22} /><span className="text-slate-700">{a.requester.name}</span> · {whenLabel(a.arrivedAt)}</span>
         {a.asset && <AssetChip label={a.asset.label} type={a.asset.type} onClick={onAsset} />}
       </div>
       {a.kind === "extension" && (
@@ -292,13 +315,14 @@ function ApprovalModal({ a, onClose, onApprove, onReject }: { a: Approval; onClo
 
         <dl className="mt-6 space-y-3 text-[13px]">
           {a.vertical && <div className="flex items-center justify-between border-b border-slate-200 pb-3"><dt className="text-slate-500">Vertical</dt><dd className="font-medium text-slate-800">{a.vertical}</dd></div>}
-          <div className="flex items-center justify-between border-b border-slate-200 pb-3"><dt className="text-slate-500">Requested by</dt><dd className="flex items-center gap-2 font-medium text-slate-800"><Avatar photo={a.requester.photo} name={a.requester.name} size={22} />{a.requester.name}</dd></div>
+          <div className="flex items-center justify-between border-b border-slate-200 pb-3"><dt className="text-slate-500">Requested by</dt><dd className="flex items-center gap-2 font-medium text-slate-800"><Avatar color={a.requester.color} name={a.requester.name} size={22} />{a.requester.name}</dd></div>
           <div className="flex items-center justify-between border-b border-slate-200 pb-3"><dt className="text-slate-500">Arrived</dt><dd className="font-medium text-slate-800">{whenLabel(a.arrivedAt)}</dd></div>
         </dl>
 
         <div className="mt-6 flex gap-2">
           <button onClick={onApprove} className="btn-primary flex-1">✓ Approve</button>
           <button onClick={onReject} className="btn-ghost">✗ Reject</button>
+          <a href={`/tasks/${a.taskId}`} className="btn-ghost">Open task</a>
         </div>
       </aside>
     </>

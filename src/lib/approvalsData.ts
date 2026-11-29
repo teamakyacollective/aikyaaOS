@@ -6,10 +6,7 @@ import { LOCALE } from "./brand";
 // happens to be waiting on you. Acting performs the real workflow action and
 // writes to the activity log.
 
-export const NOW = new Date();
-export const ME = { name: "You", photo: 1 };
-
-export type Requester = { name: string; photo: number };
+export type Requester = { name: string; color: string; id?: string };
 export type Kind = "stage" | "extension" | "ticket";
 
 export type Approval = {
@@ -17,12 +14,16 @@ export type Approval = {
   stage?: string; nextStage?: string; requester: Requester; arrivedAt: string;
   asset?: { label: string; type: "video" | "doc" | "link" | "pr" };
   oldDate?: string; newDate?: string; reason?: string; severity?: string;
+  taskId: string;
 };
 export type Requested = {
   id: string; kind: Kind; title: string; client: string; vertical?: string;
   stage?: string; nextStage?: string; approver: Requester; sentAt: string; nudgedAt: string | null;
   oldDate?: string; newDate?: string; reason?: string;
+  taskId: string;
 };
+
+export type ApprovalsData = { pending: Approval[]; requested: Requested[]; history: Decision[] };
 export type Decision = {
   id: string; kind: Kind; title: string; client: string; decidedAt: string; decider: string;
   action: "approved" | "rejected"; from?: string; to?: string; reason?: string;
@@ -41,7 +42,7 @@ export function clientColor(name: string): string {
 }
 
 const HOUR = 3600000;
-export function hoursWaiting(iso: string) { return Math.round((NOW.getTime() - new Date(iso).getTime()) / HOUR); }
+export function hoursWaiting(iso: string) { return Math.round((Date.now() - new Date(iso).getTime()) / HOUR); }
 export function waitLabel(iso: string) {
   const h = hoursWaiting(iso);
   const text = h >= 48 ? `${Math.round(h / 24)}d` : `${h}h`;
@@ -54,23 +55,8 @@ export function whenLabel(iso: string) {
   return `${Math.round(h / 24)}d ago`;
 }
 export function fmtDate(d: string) {
-  return new Date(d + "T00:00:00").toLocaleDateString(LOCALE, { day: "numeric", month: "short" });
+  const date = d.length > 10 ? new Date(d) : new Date(d + "T00:00:00");
+  return date.toLocaleDateString(LOCALE, { day: "numeric", month: "short" });
 }
 export function canNudge(nudgedAt: string | null) { return !nudgedAt || hoursWaiting(nudgedAt) >= 24; }
 
-const ago = (h: number) => new Date(NOW.getTime() - h * HOUR).toISOString();
-
-
-// ---------------------------------------------------------------------------
-// DATA — empty by design. Wire these to your API when you connect Approvals
-// to the database.
-// ---------------------------------------------------------------------------
-
-const PENDING: Approval[] = [];
-const REQUESTED: Requested[] = [];
-const HISTORY: Decision[] = [];
-
-export function seedPending() { return PENDING.map((a) => ({ ...a })); }
-export function seedRequested() { return REQUESTED.map((r) => ({ ...r })); }
-export function seedHistory() { return HISTORY.map((d) => ({ ...d })); }
-export function pendingApprovalCount() { return PENDING.length; }
