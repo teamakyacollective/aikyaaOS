@@ -15,7 +15,7 @@ export default async function InvoicesPage() {
   const user = await getSessionUser();
   if (!user) redirect("/login");
   if (!user.isCeo && !user.isFinance) redirect("/my-work");
-  if (!(await hasFinanceAccess())) redirect("/invoices/unlock");
+  if (!(await hasFinanceAccess(user.id))) redirect("/invoices/unlock");
 
   const invoices = await db.invoice.findMany({
     where: { archivedAt: null },

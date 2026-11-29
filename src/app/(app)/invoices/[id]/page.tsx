@@ -14,7 +14,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
   const user = await getSessionUser();
   if (!user) redirect("/login");
   if (!user.isCeo && !user.isFinance) redirect("/my-work");
-  if (!(await hasFinanceAccess())) redirect("/invoices/unlock");
+  if (!(await hasFinanceAccess(user.id))) redirect("/invoices/unlock");
   const { id } = await params;
 
   const invoice = await db.invoice.findUnique({
