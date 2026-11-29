@@ -2,10 +2,12 @@ import { withUser, ok, body } from "@/lib/api";
 import { db } from "@/lib/db";
 import { logActivity } from "@/lib/activity";
 import { ValidationError } from "@/lib/tasks";
+import { assertClientAccess } from "@/lib/permissions";
 
 export const PATCH = withUser(async (req, user, params) => {
   const client = await db.client.findFirst({ where: { id: params.id, archivedAt: null } });
   if (!client) throw new ValidationError("Client not found.");
+  await assertClientAccess(user, client.id);
   const input = await body<{ logoUrl?: string; colors?: string; fonts?: string; toneOfVoiceUrl?: string; dosAndDonts?: string; notes?: string }>(req);
 
   await db.brandKit.upsert({

@@ -1,5 +1,6 @@
 import { withUser, ok, body } from "@/lib/api";
 import { raiseTicket } from "@/lib/tasks";
+import { assertProjectAccess } from "@/lib/permissions";
 
 export const POST = withUser(async (req, user) => {
   const input = await body<{
@@ -12,6 +13,7 @@ export const POST = withUser(async (req, user) => {
     description?: string;
     estimateHours?: number;
   }>(req);
+  await assertProjectAccess(user, input.projectId);
   const ticket = await raiseTicket(user, input);
   return ok({ id: ticket.id });
 });
