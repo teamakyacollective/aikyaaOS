@@ -1,20 +1,15 @@
-import { promises as fs } from "fs";
 import path from "path";
-import { withUser, ok } from "@/lib/api";
+import { withUser, ok, requireFinanceUnlocked } from "@/lib/api";
 import { db } from "@/lib/db";
 import { logActivity } from "@/lib/activity";
-import { ValidationError, ForbiddenError } from "@/lib/tasks";
-
-const UPLOAD_DIR = path.join(process.cwd(), "uploads");
-const MAX_BYTES = 15 * 1024 * 1024; // 15 MB
-const ALLOWED = [".pdf", ".png", ".jpg", ".jpeg", ".webp"];
+import { ValidationError } from "@/lib/tasks";
+import { storage } from "@/lib/storage";
+import { MAX_UPLOAD_BYTES, validateUpload } from "@/lib/uploads";
 
 // Upload the CA-issued invoice file (multipart/form-data, field "file").
-// Stored under uploads/ (gitignored) and served via /api/files/[name].
+// Stored via src/lib/storage.ts (local disk or S3/R2) and served via /api/files/[name].
 export const POST = withUser(async (req, user, params) => {
-  if (!user.isCeo && !user.isFinance) {
-    throw new ForbiddenError("Only Finance or CEO/Ops can upload invoice files.");
-  }
+  await requireFinanceUnlocked(user);
   const invoice = await db.invoice.findFirst({ where: { id: params.id, archivedAt: null } });
   if (!invoice) throw new ValidationError("Invoice not found.");
 
@@ -22,13 +17,14 @@ export const POST = withUser(async (req, user, params) => {
   const file = form?.get("file");
   if (!(file instanceof File)) throw new ValidationError("Attach the invoice file (PDF or image).");
   if (file.size === 0) throw new ValidationError("File is empty.");
-  if (file.size > MAX_BYTES) throw new ValidationError("File too large (max 15 MB).");
+  if (file.size > MAX_UPLOAD_BYTES) throw new ValidationError("File too large (max 15 MB).");
   const ext = path.extname(file.name).toLowerCase();
-  if (!ALLOWED.includes(ext)) throw new ValidationError(`Allowed types: ${ALLOWED.join(", ")}`);
+  const data = Buffer.from(await file.arrayBuffer());
+  const check = validateUpload(ext, data);
+  if ("error" in check) throw new ValidationError(check.error);
 
   const stored = `${invoice.id}-${Date.now()}${ext}`;
-  await fs.mkdir(UPLOAD_DIR, { recursive: true });
-  await fs.writeFile(path.join(UPLOAD_DIR, stored), Buffer.from(await file.arrayBuffer()));
+  await storage().put(stored, data, check.type);
 
   await db.invoice.update({
     where: { id: invoice.id },
