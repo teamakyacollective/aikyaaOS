@@ -45,6 +45,7 @@ model Client {
   name         String
   slug         String        @unique
   kind         String // "external" | "internal"
+  category     String? // Team screen label: "client" | "brand" | "product" | "program"
   contactName  String?
   contactEmail String?
   notes        String?
@@ -149,6 +150,7 @@ model Project {
   ownerId    String // the PM
   owner      User             @relation(fields: [ownerId], references: [id])
   status     String           @default("active") // "active" | "completed" | "archived"
+  type       String? // e.g. Retainer, Campaign, Launch (Team screen)
   startDate  DateTime         @default(now())
   endDate    DateTime?
   notes      String?
@@ -173,14 +175,18 @@ model ProjectVertical {
   @@unique([projectId, verticalId])
 }
 
+// A person's seat on a project team, with their role on it (Team screen).
+// The same person can hold several roles on one project.
 model ProjectMember {
   id        String  @id @default(cuid())
   projectId String
   project   Project @relation(fields: [projectId], references: [id])
   userId    String
   user      User    @relation(fields: [userId], references: [id])
+  role      String  @default("Member")
 
-  @@unique([projectId, userId])
+  @@unique([projectId, userId, role])
+  @@index([userId])
 }
 
 model Milestone {
@@ -358,6 +364,7 @@ model User {
   passwordHash       String
   title              String?
   phone              String?
+  country            String?
   capacityHours      Float    @default(40) // weekly capacity
   avatarColor        String   @default("#3d64f1")
   archivedAt         DateTime?

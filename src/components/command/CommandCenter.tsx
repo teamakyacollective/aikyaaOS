@@ -1,19 +1,28 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
-  BUSINESSES, DEALS, DIVISIONS, EXTENSIONS, INVOICES, NOW, PEOPLE, PROJECTS, TASKS, TRENDS,
-  businessById, daysOverdue, fmtDate, money, moneyShort, isDueToday, isOverdue, personById, projectById, rungLabel,
-  type Division, type Person, type Task,
+  daysOverdue, fmtDate, lookups, money, moneyShort, isDueToday, isOverdue, rungLabel, toLocalDays,
+  type CommandData, type Division, type Person,
 } from "@/lib/commandData";
+import { DEAL_STAGE_LABELS } from "@/lib/constants";
+import { LOCALE } from "@/lib/brand";
+
+async function post(url: string, payload: unknown) {
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `Failed (${res.status})`);
+  return data;
+}
 
 /* ---------- atoms ---------- */
 function PersonAvatar({ person, size = 40 }: { person: Person; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  const cls = "rounded-full object-cover ring-2 ring-white";
-  if (failed)
-    return <div className={`${cls} flex items-center justify-center font-semibold text-white`} style={{ width: size, height: size, backgroundColor: "#6366f1", fontSize: size * 0.36 }}>{person.name.split(" ").map((p) => p[0]).slice(0, 2).join("")}</div>;
-  return <img className={cls} style={{ width: size, height: size }} src={`https://i.pravatar.cc/120?img=${person.photo}`} alt={person.name} onError={() => setFailed(true)} />;
+  return (
+    <div className="flex shrink-0 items-center justify-center rounded-full font-semibold text-white ring-2 ring-white" style={{ width: size, height: size, backgroundColor: person.color, fontSize: size * 0.36 }} aria-label={person.name}>
+      {person.name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase()}
+    </div>
+  );
 }
 const TONE = {
   red: "bg-rose-100 text-rose-700", amber: "bg-amber-100 text-amber-800", green: "bg-emerald-100 text-emerald-700",
@@ -29,7 +38,11 @@ function Bar({ value, tone = "brand" }: { value: number; tone?: "brand" | "amber
 }
 
 /* ================================================================= */
-export default function CommandCenter() {
+export default function CommandCenter({ data: raw }: { data: CommandData }) {
+  const data = useMemo(() => toLocalDays(raw), [raw]);
+  const { businesses: BUSINESSES, deals: DEALS, divisions: DIVISIONS, extensions: EXTENSIONS, invoices: INVOICES, people: PEOPLE, projects: PROJECTS, tasks: TASKS, trends: TRENDS } = data;
+  const { personById, businessById } = useMemo(() => lookups(data), [data]);
+  const router = useRouter();
   const [fDiv, setFDiv] = useState<Division | "all">("all");
   const [fBiz, setFBiz] = useState<string>("all");
   const [sort, setSort] = useState<"overdue" | "division" | "capacity">("overdue");
@@ -39,20 +52,36 @@ export default function CommandCenter() {
   const [resolved, setResolved] = useState<Record<string, "approved" | "rejected" | "done">>({});
   const [toasts, setToasts] = useState<{ id: number; msg: string }[]>([]);
 
-  const toast = (msg: string) => { const id = Math.floor(NOW.getTime() % 1e6) + toasts.length + Math.floor(performance.now()); setToasts((t) => [...t, { id, msg }]); setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 2600); };
+  const toast = (msg: string) => { const id = Date.now() + toasts.length + Math.floor(performance.now()); setToasts((t) => [...t, { id, msg }]); setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 2600); };
   const match = (division: Division, businessId: string) => (fDiv === "all" || division === fDiv) && (fBiz === "all" || businessId === fBiz);
   const toggle = (id: string) => setExpanded((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
   const bizOptions = BUSINESSES.filter((b) => fDiv === "all" || b.division === fDiv);
-  const tasks = useMemo(() => TASKS.filter((t) => match(t.division, t.businessId)), [fDiv, fBiz]);
-  const projects = useMemo(() => PROJECTS.filter((p) => match(p.division, p.businessId)), [fDiv, fBiz]);
+  const tasks = useMemo(() => TASKS.filter((t) => match(t.division, t.businessId)), [TASKS, fDiv, fBiz]);
+  const projects = useMemo(() => PROJECTS.filter((p) => match(p.division, p.businessId)), [PROJECTS, fDiv, fBiz]);
+
+  /* ---- actions (persisted) ---- */
+  async function decideExtension(id: string, approve: boolean) {
+    try {
+      await post(`/api/extensions/${id}`, { approve });
+      setResolved((s) => ({ ...s, [id]: approve ? "approved" : "rejected" }));
+      toast(approve ? "Extension approved" : "Extension rejected");
+      router.refresh();
+    } catch (e) { toast((e as Error).message); }
+  }
+  async function ping(personId: string, taskId?: string) {
+    try {
+      await post("/api/notifications/ping", { userId: personId, taskId });
+      toast(`Pinged ${personById(personId).name}`);
+    } catch (e) { toast((e as Error).message); }
+  }
 
   /* ---- KPIs ---- */
   const overdue = tasks.filter(isOverdue);
   const ceoRung = overdue.filter((t) => t.escalation >= 3).length;
   const dueToday = tasks.filter((t) => t.status !== "done" && isDueToday(t.due) && !isOverdue(t));
   const health = { on: projects.filter((p) => p.health === "on_track").length, risk: projects.filter((p) => p.health === "at_risk").length, delayed: projects.filter((p) => p.health === "delayed").length };
-  const pipeline = DEALS.filter((d) => match(d.division, d.businessId) && d.stage !== "Lost").reduce((s, d) => s + d.value, 0);
+  const pipeline = DEALS.filter((d) => match(d.division, d.businessId) && d.stage !== "lost").reduce((s, d) => s + d.value, 0);
   const receivables = INVOICES.filter((i) => match(i.division, i.businessId) && i.status === "overdue").reduce((s, i) => s + i.amount, 0);
 
   /* ---- Digest ---- */
@@ -71,7 +100,7 @@ export default function CommandCenter() {
   tasks.filter((t) => t.status === "blocked").forEach((t) => rows.push({ key: "bl-" + t.id, sev: "BLOCKED", taskId: t.id, personId: t.assigneeId,
     text: <><b className="text-slate-800">{personById(t.assigneeId).name}</b> · {t.title}</>, meta: <>Blocked — {t.blockedReason}</> }));
   DEALS.filter((d) => match(d.division, d.businessId) && daysOverdue(d.lastActivity) >= 5 && !d.wonAwaitingConversion).forEach((d) =>
-    rows.push({ key: "st-" + d.id, sev: "STALE", text: <><b className="text-slate-800">{d.name}</b> · {money(d.value)}</>, meta: <>No activity for {daysOverdue(d.lastActivity)}d · {d.stage}</> }));
+    rows.push({ key: "st-" + d.id, sev: "STALE", text: <><b className="text-slate-800">{d.name}</b> · {money(d.value)}</>, meta: <>No activity for {daysOverdue(d.lastActivity)}d · {DEAL_STAGE_LABELS[d.stage] ?? d.stage}</> }));
   tasks.filter((t) => t.status === "done" && !!t.completedAt && t.completedAt <= t.due).forEach((t) =>
     rows.push({ key: "w-" + t.id, sev: "WINS", personId: t.assigneeId, text: <><b className="text-slate-800">{personById(t.assigneeId).name}</b> · {t.title}</>, meta: <>Delivered on time · {businessById(t.businessId).name}</> }));
 
@@ -84,7 +113,7 @@ export default function CommandCenter() {
       const state: "red" | "amber" | "green" = current ? (isOverdue(current) ? "red" : current.status === "blocked" || isDueToday(current.due) ? "amber" : "green") : "green";
       return { p, current, state, overdueCount: active.filter(isOverdue).length, inScope: fDiv === "all" && fBiz === "all" ? true : myTasks.length > 0 };
     }).filter((x) => x.inScope);
-  }, [fDiv, fBiz]);
+  }, [PEOPLE, tasks, fDiv, fBiz]);
   const peopleSorted = useMemo(() => {
     const arr = [...scopedPeople];
     if (sort === "overdue") arr.sort((a, b) => b.overdueCount - a.overdueCount || (b.p.loadH / b.p.capacityH) - (a.p.loadH / a.p.capacityH));
@@ -98,27 +127,27 @@ export default function CommandCenter() {
     .map((b) => {
       const projs = PROJECTS.filter((p) => p.businessId === b.id);
       const over = TASKS.filter((t) => t.businessId === b.id && isOverdue(t)).length;
-      const nextMs = projs.map((p) => p.milestone).sort((a, b) => a.date.localeCompare(b.date))[0];
+      const nextMs = projs.map((p) => p.milestone).filter((m) => m.date).sort((a, b) => a.date.localeCompare(b.date))[0];
       const pipe = DEALS.filter((d) => d.businessId === b.id && d.stage !== "Lost").reduce((s, d) => s + d.value, 0);
       const recv = INVOICES.filter((i) => i.businessId === b.id && (i.status === "overdue" || i.status === "sent")).reduce((s, i) => s + i.amount, 0);
       return { b, projs, over, nextMs, pipe, recv };
     }).filter((r) => r.projs.length > 0 || r.pipe > 0 || r.recv > 0);
 
   /* ---- Decision queue ---- */
-  type Dec = { id: string; kind: string; title: React.ReactNode; sub: React.ReactNode; approvable: boolean };
+  type Dec = { id: string; kind: string; title: React.ReactNode; sub: React.ReactNode; approvable: boolean; href?: string; extensionId?: string };
   const decisions: Dec[] = [];
   TASKS.filter((t) => match(t.division, t.businessId) && t.escalation >= 3 && isOverdue(t) && !resolved["dec-esc-" + t.id]).forEach((t) =>
-    decisions.push({ id: "dec-esc-" + t.id, kind: "Escalation", approvable: false, title: <>Forced review — {t.title}</>, sub: <>{personById(t.assigneeId).name} · {businessById(t.businessId).name} · {daysOverdue(t.due)}d overdue</> }));
-  EXTENSIONS.filter((e) => { const t = TASKS.find((x) => x.id === e.taskId)!; return match(t.division, t.businessId) && !resolved[e.id]; }).forEach((e) => {
+    decisions.push({ id: "dec-esc-" + t.id, kind: "Escalation", approvable: false, href: `/tasks/${t.id}`, title: <>Forced review — {t.title}</>, sub: <>{personById(t.assigneeId).name} · {businessById(t.businessId).name} · {daysOverdue(t.due)}d overdue</> }));
+  EXTENSIONS.filter((e) => { const t = TASKS.find((x) => x.id === e.taskId); return !!t && match(t.division, t.businessId) && !resolved[e.id]; }).forEach((e) => {
     const t = TASKS.find((x) => x.id === e.taskId)!;
-    decisions.push({ id: e.id, kind: "Extension", approvable: true, title: <>+{e.extraDays}d on “{t.title}”</>, sub: <>{personById(e.requestedBy).name} · {e.reason}</> });
+    decisions.push({ id: e.id, kind: "Extension", approvable: true, extensionId: e.id, title: <>+{e.extraDays}d on “{t.title}”</>, sub: <>{personById(e.requestedBy).name} · {e.reason}</> });
   });
   DEALS.filter((d) => match(d.division, d.businessId) && d.wonAwaitingConversion && !resolved["dec-" + d.id]).forEach((d) =>
-    decisions.push({ id: "dec-" + d.id, kind: "Conversion", approvable: true, title: <>Convert won deal — {d.name}</>, sub: <>{money(d.value)} · awaiting sign-off</> }));
+    decisions.push({ id: "dec-" + d.id, kind: "Conversion", approvable: false, href: "/deals", title: <>Convert won deal — {d.name}</>, sub: <>{money(d.value)} · awaiting sign-off</> }));
   INVOICES.filter((i) => match(i.division, i.businessId) && i.needsApproval && !resolved["dec-" + i.id]).forEach((i) =>
-    decisions.push({ id: "dec-" + i.id, kind: "Invoice", approvable: true, title: <>Approve invoice — {money(i.amount)}</>, sub: <>{businessById(i.businessId).name} · {i.label}</> }));
+    decisions.push({ id: "dec-" + i.id, kind: "Invoice", approvable: false, href: `/invoices/${i.id}`, title: <>Approve invoice — {money(i.amount)}</>, sub: <>{businessById(i.businessId).name} · {i.label}</> }));
 
-  const dateHeader = NOW.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const dateHeader = new Date().toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const sevBadge = (s: Row["sev"]) => {
     const map: Record<Row["sev"], keyof typeof TONE> = { MISSED: "red", MONEY: "red", TODAY: "amber", BLOCKED: "amber", STALE: "amber", WINS: "green" };
     return <span className={`chip ${TONE[map[s]]} w-[68px] justify-center`}>{s}</span>;
@@ -175,7 +204,7 @@ export default function CommandCenter() {
         <div className="card px-5 py-4">
           <p className="text-[11px] font-medium text-slate-500">Open pipeline</p>
           <p className="mt-2 text-[28px] font-semibold leading-none tabular-nums text-slate-900">{money(pipeline)}</p>
-          <p className="mt-1.5 text-[12px] text-slate-500">{DEALS.filter((d) => match(d.division, d.businessId) && d.stage !== "Lost").length} open deals</p>
+          <p className="mt-1.5 text-[12px] text-slate-500">{DEALS.filter((d) => match(d.division, d.businessId) && d.stage !== "lost").length} open deals</p>
         </div>
         <a href="#health" className="card-interactive col-span-2 px-5 py-4 lg:col-span-1">
           <div className="flex items-center gap-1.5"><Dot tone="red" /><p className="text-[11px] font-medium text-slate-500">Overdue receivables</p></div>
@@ -188,7 +217,6 @@ export default function CommandCenter() {
       <section id="digest">
         <div className="mb-4 flex items-end justify-between">
           <div><h2 className="text-[15px] font-semibold tracking-tight text-slate-800">Morning digest</h2><p className="mt-0.5 text-[12px] text-slate-500">Auto-generated · worst first</p></div>
-          <button onClick={() => toast("Digest history — coming soon")} className="text-[12px] text-slate-500 hover:text-slate-800">Digest history →</button>
         </div>
         <div className="card overflow-hidden">
           {rows.length === 0 ? <p className="px-5 py-8 text-center text-[13px] text-slate-500">Nothing to report in this view.</p> : (
@@ -202,10 +230,10 @@ export default function CommandCenter() {
                   </div>
                   <div className="flex items-center gap-1.5">
                     {r.ext && <>
-                      <button onClick={() => { setResolved((s) => ({ ...s, [r.ext!]: "approved" })); toast("Extension approved"); }} className="btn-subtle text-[12px] text-emerald-700">Approve</button>
-                      <button onClick={() => { setResolved((s) => ({ ...s, [r.ext!]: "rejected" })); toast("Extension rejected"); }} className="btn-subtle text-[12px] text-rose-600">Reject</button>
+                      <button onClick={() => decideExtension(r.ext!, true)} className="btn-subtle text-[12px] text-emerald-700">Approve</button>
+                      <button onClick={() => decideExtension(r.ext!, false)} className="btn-subtle text-[12px] text-rose-600">Reject</button>
                     </>}
-                    {r.personId && <button onClick={() => toast(`Pinged ${personById(r.personId!).name}`)} className="btn-subtle text-[12px]">Ping</button>}
+                    {r.personId && r.sev !== "WINS" && <button onClick={() => ping(r.personId!, r.taskId)} className="btn-subtle text-[12px]">Ping</button>}
                     {r.taskId && <button onClick={() => setSelTask(r.taskId!)} className="btn-subtle text-[12px]">Open</button>}
                   </div>
                 </div>
@@ -289,11 +317,11 @@ export default function CommandCenter() {
                   <p className="mt-0.5 truncate text-[12px] text-slate-500">{d.sub}</p>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  {d.approvable && <>
-                    <button onClick={() => { setResolved((s) => ({ ...s, [d.id]: "approved" })); toast("Approved"); }} className="btn-primary text-[12px]">Approve</button>
-                    <button onClick={() => { setResolved((s) => ({ ...s, [d.id]: "rejected" })); toast("Rejected"); }} className="btn-ghost text-[12px]">Reject</button>
+                  {d.extensionId && <>
+                    <button onClick={() => decideExtension(d.extensionId!, true)} className="btn-primary text-[12px]">Approve</button>
+                    <button onClick={() => decideExtension(d.extensionId!, false)} className="btn-ghost text-[12px]">Reject</button>
                   </>}
-                  {!d.approvable && <button onClick={() => { setResolved((s) => ({ ...s, [d.id]: "done" })); toast("Marked reviewed"); }} className="btn-primary text-[12px]">Review</button>}
+                  {d.href && <a href={d.href} className="btn-primary text-[12px]">Review</a>}
                 </div>
               </div>
             ))}
@@ -325,16 +353,16 @@ export default function CommandCenter() {
             <p className="text-[11px] font-medium text-slate-500">Billed vs collected · this month</p>
             <div className="mt-2.5 space-y-2">
               <div><div className="mb-1 flex justify-between text-[11px]"><span className="text-slate-500">Billed</span><span className="tabular-nums text-slate-700">{moneyShort(TRENDS.billed)}</span></div><Bar value={100} tone="brand" /></div>
-              <div><div className="mb-1 flex justify-between text-[11px]"><span className="text-slate-500">Collected</span><span className="tabular-nums text-slate-700">{moneyShort(TRENDS.collected)}</span></div><Bar value={(TRENDS.collected / TRENDS.billed) * 100} tone="emerald" /></div>
+              <div><div className="mb-1 flex justify-between text-[11px]"><span className="text-slate-500">Collected</span><span className="tabular-nums text-slate-700">{moneyShort(TRENDS.collected)}</span></div><Bar value={TRENDS.billed ? (TRENDS.collected / TRENDS.billed) * 100 : 0} tone="emerald" /></div>
             </div>
           </div>
         </div>
       </section>
 
       {/* Person task-sheet panel */}
-      {selPerson && <PersonPanel personId={selPerson} onClose={() => setSelPerson(null)} onPing={() => toast(`Pinged ${personById(selPerson).name}`)} onOpenTask={(id) => { setSelTask(id); }} />}
+      {selPerson && <PersonPanel data={data} personId={selPerson} onClose={() => setSelPerson(null)} onPing={() => ping(selPerson)} onOpenTask={(id) => { setSelTask(id); }} />}
       {/* Task drawer */}
-      {selTask && <TaskDrawer taskId={selTask} onClose={() => setSelTask(null)} />}
+      {selTask && <TaskDrawer data={data} taskId={selTask} onClose={() => setSelTask(null)} />}
 
       {/* Toasts */}
       <div className="pointer-events-none fixed bottom-5 right-5 z-[60] flex flex-col gap-2">
@@ -380,7 +408,7 @@ function ProjRow({ p, expanded, toggle }: any) {
           </div>
         </td>
         <td className="px-4 py-2.5 text-[12px] text-slate-500" colSpan={2}>{p.verticals.length} verticals</td>
-        <td className="px-4 py-2.5 text-[12px] text-slate-500">{p.milestone.name} · {fmtDate(p.milestone.date)}</td>
+        <td className="px-4 py-2.5 text-[12px] text-slate-500">{p.milestone.name}{p.milestone.date && <> · {fmtDate(p.milestone.date)}</>}</td>
         <td className="px-4 py-2.5" colSpan={2}></td>
       </tr>
       {open && p.verticals.map((v: any) => (
@@ -395,9 +423,10 @@ function ProjRow({ p, expanded, toggle }: any) {
 }
 
 /* ---------- Person task-sheet panel ---------- */
-function PersonPanel({ personId, onClose, onPing, onOpenTask }: { personId: string; onClose: () => void; onPing: () => void; onOpenTask: (id: string) => void }) {
+function PersonPanel({ data, personId, onClose, onPing, onOpenTask }: { data: CommandData; personId: string; onClose: () => void; onPing: () => void; onOpenTask: (id: string) => void }) {
+  const { personById, businessById } = lookups(data);
   const p = personById(personId);
-  const myTasks = TASKS.filter((t) => t.assigneeId === personId);
+  const myTasks = data.tasks.filter((t) => t.assigneeId === personId);
   const active = myTasks.filter((t) => t.status !== "done");
   const pct = Math.round((p.loadH / p.capacityH) * 100);
   return (
@@ -409,7 +438,7 @@ function PersonPanel({ personId, onClose, onPing, onOpenTask }: { personId: stri
           <button onClick={onClose} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg></button>
         </div>
         <div className="mt-5 flex items-center gap-3">
-          <div className="flex-1"><div className="mb-1 flex justify-between text-[11px]"><span className="text-slate-500">Today’s load</span><span className={`tabular-nums ${pct > 100 ? "text-rose-600" : "text-slate-700"}`}>{p.loadH}h / {p.capacityH}h</span></div><Bar value={pct} tone={pct > 100 ? "rose" : pct >= 90 ? "amber" : "brand"} /></div>
+          <div className="flex-1"><div className="mb-1 flex justify-between text-[11px]"><span className="text-slate-500">This week’s load</span><span className={`tabular-nums ${pct > 100 ? "text-rose-600" : "text-slate-700"}`}>{p.loadH}h / {p.capacityH}h</span></div><Bar value={pct} tone={pct > 100 ? "rose" : pct >= 90 ? "amber" : "brand"} /></div>
           <button onClick={onPing} className="btn-subtle text-[12px]">Ping</button>
         </div>
         <p className="mt-6 mb-2 text-[13px] font-semibold text-slate-800">Task sheet · {active.length} open</p>
@@ -433,8 +462,10 @@ function PersonPanel({ personId, onClose, onPing, onOpenTask }: { personId: stri
 }
 
 /* ---------- Task drawer ---------- */
-function TaskDrawer({ taskId, onClose }: { taskId: string; onClose: () => void }) {
-  const t = TASKS.find((x) => x.id === taskId)!;
+function TaskDrawer({ data, taskId, onClose }: { data: CommandData; taskId: string; onClose: () => void }) {
+  const { personById, businessById, projectById } = lookups(data);
+  const t = data.tasks.find((x) => x.id === taskId);
+  if (!t) return null;
   const p = personById(t.assigneeId);
   const st = t.status === "done" ? ["Delivered", "green"] : isOverdue(t) ? [`${daysOverdue(t.due)}d overdue`, "red"] : isDueToday(t.due) ? ["Due today", "amber"] : ["On track", "green"];
   return (
@@ -446,11 +477,12 @@ function TaskDrawer({ taskId, onClose }: { taskId: string; onClose: () => void }
           <button onClick={onClose} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg></button>
         </div>
         <dl className="mt-6 space-y-3 text-[13px]">
-          {[["Assignee", p.name], ["Business", businessById(t.businessId).name], ["Project", projectById(t.projectId).name], ["Vertical", t.vertical], ["Stage", t.stage], ["Due", fmtDate(t.due)], ["Escalation", rungLabel(t.escalation)]].map(([k, v]) => (
+          {[["Assignee", p.name], ["Business", businessById(t.businessId).name], ["Project", projectById(t.projectId)?.name ?? "—"], ["Vertical", t.vertical], ["Stage", t.stage], ["Due", fmtDate(t.due)], ["Escalation", rungLabel(t.escalation)]].map(([k, v]) => (
             <div key={k} className="flex items-center justify-between border-b border-slate-200 pb-3"><dt className="text-slate-500">{k}</dt><dd className="font-medium text-slate-800">{v}</dd></div>
           ))}
           {t.blockedReason && <div className="rounded-xl bg-amber-100 px-3.5 py-2.5 text-amber-800">Blocked — {t.blockedReason}</div>}
         </dl>
+        <a href={`/tasks/${t.id}`} className="btn-primary mt-6 inline-flex">Open task →</a>
       </aside>
     </>
   );

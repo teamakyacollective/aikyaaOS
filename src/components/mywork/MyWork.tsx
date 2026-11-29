@@ -1,18 +1,21 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { LOCALE } from "@/lib/brand";
 import {
-  CAPACITY_H, ME, NOW, PIPELINE, PRIORITY_RANK, TONE_HEX, CLIENT_COLOR,
-  allProjects, dayLabel, daysOverdue, deadlineLabel, isOverdue, isToday, nextStage, rungTag,
-  seedTasks, stageIndex, stageTone, withinThisWeek, type Priority, type Task,
+  PRIORITY_RANK, TONE_HEX, clientColor,
+  allProjects, dayLabel, daysOverdue, deadlineLabel, isOverdue, isToday, localDay, nextStage, rungTag,
+  stageIndex, stageTone, withinThisWeek, type MyWorkData, type Priority, type Stage, type Task,
 } from "@/lib/myWorkData";
 
 /* ---------- atoms ---------- */
-function Avatar({ photo, name, size = 40 }: { photo: number; name: string; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  const cls = "rounded-full object-cover ring-2 ring-white";
-  if (failed) return <div className={`${cls} flex items-center justify-center bg-indigo-500 font-semibold text-white`} style={{ width: size, height: size, fontSize: size * 0.36 }}>{name.split(" ").map((p) => p[0]).slice(0, 2).join("")}</div>;
-  return <img className={cls} style={{ width: size, height: size }} src={`https://i.pravatar.cc/120?img=${photo}`} alt={name} onError={() => setFailed(true)} />;
+function Avatar({ color, name, size = 40 }: { color: string; name: string; size?: number }) {
+  return (
+    <div className="flex shrink-0 items-center justify-center rounded-full font-semibold text-white ring-2 ring-white" style={{ width: size, height: size, backgroundColor: color, fontSize: size * 0.36 }} aria-label={name}>
+      {name.split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase()}
+    </div>
+  );
 }
 const STAGE_CHIP = { slate: "bg-slate-100 text-slate-500", sky: "bg-sky-100 text-sky-700", amber: "bg-amber-100 text-amber-800", emerald: "bg-emerald-100 text-emerald-700" } as const;
 const DEADLINE_TEXT = { rose: "text-rose-600", amber: "text-amber-600", slate: "text-slate-500" } as const;
@@ -26,8 +29,12 @@ function TicketIcon() {
 }
 
 /* ================================================================= */
-export default function MyWork() {
-  const [tasks, setTasks] = useState<Task[]>(() => seedTasks());
+export default function MyWork({ data }: { data: MyWorkData }) {
+  const { me: ME, capacityH: CAPACITY_H, pipelines } = data;
+  const router = useRouter();
+  const [tasks, setTasks] = useState<Task[]>(() => data.tasks.map((t) => ({ ...t, due: localDay(t.due) })));
+  const [extendFor, setExtendFor] = useState<string | null>(null);
+  const names = (t: Task) => (pipelines[t.verticalId] ?? []).map((s) => s.name);
   const [project, setProject] = useState("all");
   const [backlogOpen, setBacklogOpen] = useState(false);
   const [openTask, setOpenTask] = useState<string | null>(null);
@@ -35,7 +42,7 @@ export default function MyWork() {
   const [flash, setFlash] = useState<string | null>(null);
 
   const refs = { overdue: useRef<HTMLDivElement>(null), today: useRef<HTMLDivElement>(null), week: useRef<HTMLDivElement>(null), backlog: useRef<HTMLDivElement>(null) };
-  function toast(msg: string) { const id = Math.floor(NOW.getTime() % 1e6) + toasts.length + Math.floor(performance.now()); setToasts((t) => [...t, { id, msg }]); setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 2600); }
+  function toast(msg: string) { const id = Date.now() + toasts.length + Math.floor(performance.now()); setToasts((t) => [...t, { id, msg }]); setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 2600); }
   function goto(key: keyof typeof refs) { refs[key].current?.scrollIntoView({ behavior: "smooth", block: "start" }); setFlash(key); setTimeout(() => setFlash(null), 1300); }
 
   const scoped = useMemo(() => tasks.filter((t) => t.status !== "done" && (project === "all" || t.project === project)), [tasks, project]);
@@ -58,25 +65,45 @@ export default function MyWork() {
   const loadPct = Math.round((weekLoad / CAPACITY_H) * 100);
   const loadTone = loadPct > 100 ? "rose" : loadPct >= 85 ? "amber" : "emerald";
 
-  const hour = NOW.getHours();
+  const now = new Date();
+  const hour = now.getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
-  const dateStr = NOW.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" });
+  const dateStr = now.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long" });
 
   /* ---------- mutations ---------- */
-  function move(id: string) {
+  async function move(id: string) {
     const t = tasks.find((x) => x.id === id);
     if (!t) return;
-    const nx = nextStage(t.vertical, t.stage);
-    setTasks((prev) => prev.map((x) => x.id === id ? (nx ? { ...x, stage: nx, status: "in_progress" } : { ...x, status: "done" }) : x));
-    toast(nx ? `Moved “${t.title}” → ${nx}` : `Completed “${t.title}” 🎉`);
+    const pipeline: Stage[] = pipelines[t.verticalId] ?? [];
+    const i = pipeline.findIndex((s) => s.id === t.stageId);
+    const nx = i >= 0 ? pipeline[i + 1] : undefined;
+    if (!nx) return;
+    const res = await fetch(`/api/tasks/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stageId: nx.id }) });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      toast(body.error ?? "Couldn't move the task.");
+      return;
+    }
+    setTasks((prev) => prev.map((x) => x.id === id ? (nx.isTerminal ? { ...x, stage: nx.name, stageId: nx.id, status: "done" } : { ...x, stage: nx.name, stageId: nx.id, status: "in_progress" }) : x));
+    toast(nx.isTerminal ? `Completed “${t.title}” 🎉` : `Moved “${t.title}” → ${nx.name}`);
+    router.refresh();
   }
+  async function requestExtension(id: string, requestedDate: string, reason: string) {
+    const res = await fetch(`/api/tasks/${id}/extension`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestedDate, reason }) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { toast(body.error ?? "Couldn't request the extension."); return false; }
+    setTasks((prev) => prev.map((x) => (x.id === id ? { ...x, pendingExtension: true } : x)));
+    toast("Extension requested. Your PM has been notified.");
+    return true;
+  }
+  function askExtension(id: string) { setOpenTask(id); setExtendFor(id); }
   const current = openTask ? tasks.find((t) => t.id === openTask) ?? null : null;
 
   /* ---------- task row ---------- */
   function Row({ t }: { t: Task }) {
-    const tone = stageTone(t.vertical, t.stage);
+    const tone = stageTone(names(t), t.stage);
     const dl = deadlineLabel(t);
-    const last = !nextStage(t.vertical, t.stage);
+    const last = !nextStage(names(t), nextStage(names(t), t.stage) ?? "");
     return (
       <div onClick={() => setOpenTask(t.id)} className="group flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors hover:bg-slate-50">
         <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: TONE_HEX[tone] }} />
@@ -86,7 +113,7 @@ export default function MyWork() {
           </p>
         </div>
         <div className="hidden shrink-0 items-center gap-2.5 md:flex">
-          <span className="flex items-center gap-1.5 text-[12px] text-slate-500"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: CLIENT_COLOR[t.client] ?? "#8a8a95" }} />{t.client}</span>
+          <span className="flex items-center gap-1.5 text-[12px] text-slate-500"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: clientColor(t.client) }} />{t.client}</span>
           <span className="chip bg-slate-100 text-slate-600">{t.vertical}</span>
           <span className={`chip ${STAGE_CHIP[tone]}`}>{t.stage}</span>
         </div>
@@ -118,7 +145,7 @@ export default function MyWork() {
       {/* ---------- header ---------- */}
       <header className="space-y-5">
         <div className="flex items-center gap-3.5">
-          <Avatar photo={ME.photo} name={ME.fullName} size={44} />
+          <Avatar color={ME.color} name={ME.fullName} size={44} />
           <div>
             <h1 className="text-[22px] font-semibold leading-tight tracking-tight text-slate-900">{greeting}, {ME.name}</h1>
             <p className="text-[13px] text-slate-500">{dateStr}</p>
@@ -179,11 +206,13 @@ export default function MyWork() {
                         <p className="truncate text-[13px] font-medium text-slate-800">{t.title}</p>
                         {rung && <span className="chip bg-rose-500/90 text-white">{rung}</span>}
                       </div>
-                      <span className="flex items-center gap-1.5 text-[12px] text-slate-500"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: CLIENT_COLOR[t.client] ?? "#8a8a95" }} />{t.client}</span>
+                      <span className="flex items-center gap-1.5 text-[12px] text-slate-500"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: clientColor(t.client) }} />{t.client}</span>
                       <span className="text-[12px] font-semibold tabular-nums text-rose-600">{daysOverdue(t.due)}d overdue</span>
                       <div className="flex items-center gap-1.5">
                         <button onClick={(e) => { e.stopPropagation(); move(t.id); }} className="rounded-lg bg-slate-200 px-2.5 py-1.5 text-[12px] font-medium text-slate-700 hover:bg-slate-200 hover:text-slate-900">Move stage →</button>
-                        <button onClick={(e) => { e.stopPropagation(); toast(`Extension requested for “${t.title}”`); }} className="rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800">Request extension</button>
+                        {t.pendingExtension
+                          ? <span className="px-2.5 py-1.5 text-[12px] text-slate-500">Extension pending</span>
+                          : <button onClick={(e) => { e.stopPropagation(); askExtension(t.id); }} className="rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800">Request extension</button>}
                       </div>
                     </div>
                   );
@@ -233,7 +262,7 @@ export default function MyWork() {
       )}
 
       {/* ---------- task modal ---------- */}
-      {current && <TaskModal t={current} onClose={() => setOpenTask(null)} onMove={() => move(current.id)} onExtend={() => { toast(`Extension requested for “${current.title}”`); }} />}
+      {current && <TaskModal t={current} pipeline={names(current)} extending={extendFor === current.id} onClose={() => { setOpenTask(null); setExtendFor(null); }} onMove={() => move(current.id)} onStartExtend={() => setExtendFor(current.id)} onExtend={(date, reason) => requestExtension(current.id, date, reason)} />}
 
       {/* toasts */}
       <div className="pointer-events-none fixed bottom-5 right-5 z-[60] flex flex-col gap-2">
@@ -255,11 +284,14 @@ function Chip({ label, value, tone, onClick }: { label: string; value: React.Rea
 }
 
 /* ---------- task modal (existing drawer style) ---------- */
-function TaskModal({ t, onClose, onMove, onExtend }: { t: Task; onClose: () => void; onMove: () => void; onExtend: () => void }) {
-  const pipeline = PIPELINE[t.vertical] ?? [];
-  const idx = stageIndex(t.vertical, t.stage);
+function TaskModal({ t, pipeline, extending, onClose, onMove, onStartExtend, onExtend }: {
+  t: Task; pipeline: string[]; extending: boolean; onClose: () => void; onMove: () => void;
+  onStartExtend: () => void; onExtend: (date: string, reason: string) => Promise<boolean>;
+}) {
+  const idx = stageIndex(pipeline, t.stage);
   const dl = deadlineLabel(t);
-  const last = !nextStage(t.vertical, t.stage);
+  const last = !nextStage(pipeline, nextStage(pipeline, t.stage) ?? "");
+  const [busy, setBusy] = useState(false);
   const rung = rungTag(t.escalation);
   return (
     <>
@@ -273,7 +305,7 @@ function TaskModal({ t, onClose, onMove, onExtend }: { t: Task; onClose: () => v
               {rung && <span className="chip bg-rose-500/90 text-white">{rung}</span>}
             </div>
             <h3 className="mt-2.5 text-[17px] font-semibold tracking-tight text-slate-900">{t.title}</h3>
-            <p className="mt-1 flex items-center gap-1.5 text-[12px] text-slate-500"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: CLIENT_COLOR[t.client] ?? "#8a8a95" }} />{t.client} · {t.project}</p>
+            <p className="mt-1 flex items-center gap-1.5 text-[12px] text-slate-500"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: clientColor(t.client) }} />{t.client} · {t.project}</p>
           </div>
           <button onClick={onClose} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg></button>
         </div>
@@ -298,9 +330,29 @@ function TaskModal({ t, onClose, onMove, onExtend }: { t: Task; onClose: () => v
         </dl>
 
         <div className="mt-6 flex gap-2">
-          <button onClick={() => { onMove(); onClose(); }} className="btn-primary flex-1">{last ? "Complete" : "Move to next stage"} →</button>
-          {isOverdue(t) && <button onClick={onExtend} className="btn-ghost">Request extension</button>}
+          {t.status !== "done" && nextStage(pipeline, t.stage) && <button onClick={() => { onMove(); onClose(); }} className="btn-primary flex-1">{last ? "Complete" : "Move to next stage"} →</button>}
+          {!extending && !t.pendingExtension && <button onClick={onStartExtend} className="btn-ghost">Request extension</button>}
+          <a href={`/tasks/${t.id}`} className="btn-ghost">Open</a>
         </div>
+        {t.pendingExtension && <p className="mt-3 text-[12px] text-slate-500">An extension request is waiting for your PM.</p>}
+        {extending && !t.pendingExtension && (
+          <form
+            className="mt-4 space-y-3 rounded-xl border border-slate-200 p-4"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const f = new FormData(e.currentTarget);
+              setBusy(true);
+              const ok = await onExtend(String(f.get("date")), String(f.get("reason")));
+              setBusy(false);
+              if (ok) onClose();
+            }}
+          >
+            <p className="text-[13px] font-medium text-slate-800">Request more time</p>
+            <div><label className="label">New due date</label><input name="date" type="date" className="input" required min={t.due} /></div>
+            <div><label className="label">Reason</label><textarea name="reason" className="input min-h-16" required placeholder="What's holding this up?" /></div>
+            <button className="btn-primary w-full" disabled={busy}>{busy ? "Sending…" : "Send to PM"}</button>
+          </form>
+        )}
       </aside>
     </>
   );

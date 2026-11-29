@@ -2,6 +2,7 @@ import { withUser, ok, body } from "@/lib/api";
 import { db } from "@/lib/db";
 import { logActivity } from "@/lib/activity";
 import { ValidationError } from "@/lib/tasks";
+import { assertClientAccess, assertProjectAccess, assertTaskAccess } from "@/lib/permissions";
 import { ASSET_TYPES } from "@/lib/constants";
 
 export const POST = withUser(async (req, user) => {
@@ -22,6 +23,9 @@ export const POST = withUser(async (req, user) => {
   if (!ASSET_TYPES.includes(input.type as never)) throw new ValidationError("Invalid asset type.");
   const client = await db.client.findFirst({ where: { id: input.clientId, archivedAt: null } });
   if (!client) throw new ValidationError("Client not found.");
+  await assertClientAccess(user, client.id);
+  if (input.projectId) await assertProjectAccess(user, input.projectId);
+  if (input.taskId) await assertTaskAccess(user, input.taskId);
   if (input.parentAssetId) {
     const parent = await db.asset.findFirst({ where: { id: input.parentAssetId, clientId: input.clientId } });
     if (!parent) throw new ValidationError("Parent asset (chain) not found on this client.");

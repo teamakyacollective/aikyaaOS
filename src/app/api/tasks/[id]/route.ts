@@ -2,12 +2,13 @@ import { withUser, ok, body } from "@/lib/api";
 import { db } from "@/lib/db";
 import { logActivity } from "@/lib/activity";
 import { moveTaskStage, reassignTask, ValidationError, ForbiddenError } from "@/lib/tasks";
-import { canManageProject } from "@/lib/permissions";
+import { canManageProject, assertTaskAccess } from "@/lib/permissions";
 import { PRIORITIES } from "@/lib/constants";
 
 // PATCH /api/tasks/:id — stage move, reassignment, property edits, archive.
 // Deadline changes have their own endpoint with mandatory reason.
 export const PATCH = withUser(async (req, user, params) => {
+  await assertTaskAccess(user, params.id);
   const input = await body<{
     stageId?: string;
     assigneeId?: string;
