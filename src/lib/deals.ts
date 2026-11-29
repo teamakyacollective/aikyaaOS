@@ -2,7 +2,7 @@ import { db } from "./db";
 import { logActivity } from "./activity";
 import { createProject } from "./projects";
 import { ValidationError } from "./tasks";
-import { SERVICE_DEAL_STAGES, BRAND_DEAL_STAGES } from "./constants";
+import { SERVICE_DEAL_STAGES, BRAND_DEAL_STAGES, STALE_DEAL_DAYS } from "./constants";
 import type { SessionUser } from "./auth";
 
 // CRM: two pipelines. Won service deals convert one-click into
@@ -154,3 +154,100 @@ async function uniqueSlug(name: string): Promise<string> {
 }
 
 export { uniqueSlug };
+
+// ---------------------------------------------------------------------------
+// Create / update (used by /api/deals)
+// ---------------------------------------------------------------------------
+
+export function canManageDeals(user: SessionUser) {
+  return user.isCeo || user.isSales || user.isLead;
+}
+
+export interface CreateDealInput {
+  kind: string;
+  name: string;
+  clientId?: string;
+  prospectName?: string;
+  contactName?: string;
+  contactEmail?: string;
+  stage?: string;
+  value?: number;
+  ownerId?: string;
+  notes?: string;
+}
+
+export async function createDeal(actor: SessionUser, input: CreateDealInput) {
+  const kind = input.kind === "brand" ? "brand" : input.kind === "service" ? "service" : null;
+  if (!kind) throw new ValidationError("Deal type must be service or brand.");
+  const name = input.name?.trim();
+  if (!name) throw new ValidationError("Give the deal a name.");
+  const stages: readonly string[] = kind === "service" ? SERVICE_DEAL_STAGES : BRAND_DEAL_STAGES;
+  const stage = input.stage || stages[0];
+  if (!stages.includes(stage)) throw new ValidationError(`Invalid stage "${stage}" for a ${kind} deal.`);
+  if (kind === "brand" && !input.clientId) throw new ValidationError("Brand deals must be attached to a brand/business.");
+  if (!input.clientId && !input.prospectName?.trim()) throw new ValidationError("Pick a business or enter the prospect's company name.");
+  if (input.clientId && !(await db.client.findFirst({ where: { id: input.clientId, archivedAt: null } }))) {
+    throw new ValidationError("Business not found.");
+  }
+  const value = Math.max(0, Math.round(Number(input.value) || 0));
+  const ownerId = input.ownerId || actor.id;
+  if (!(await db.user.findFirst({ where: { id: ownerId, archivedAt: null } }))) throw new ValidationError("Owner not found.");
+
+  const deal = await db.deal.create({
+    data: {
+      kind,
+      name,
+      stage,
+      value,
+      ownerId,
+      clientId: input.clientId || null,
+      prospectName: input.clientId ? null : input.prospectName!.trim(),
+      contactName: input.contactName?.trim() || null,
+      contactEmail: input.contactEmail?.trim() || null,
+      notes: input.notes?.trim() || null,
+    },
+  });
+  await logActivity({
+    actorId: actor.id,
+    actorName: actor.name,
+    entityType: "deal",
+    entityId: deal.id,
+    action: "created",
+    toValue: deal.name,
+    meta: { kind, stage, value },
+    clientId: deal.clientId,
+  });
+  return deal;
+}
+
+export async function updateDeal(
+  actor: SessionUser,
+  dealId: string,
+  input: { value?: number; notes?: string; ownerId?: string; archive?: boolean },
+) {
+  const deal = await db.deal.findFirst({ where: { id: dealId, archivedAt: null } });
+  if (!deal) throw new ValidationError("Deal not found.");
+  const data: Record<string, unknown> = {};
+  if (input.value !== undefined) data.value = Math.max(0, Math.round(Number(input.value) || 0));
+  if (input.notes !== undefined) data.notes = input.notes.trim() || null;
+  if (input.ownerId) data.ownerId = input.ownerId;
+  if (input.archive) data.archivedAt = new Date();
+  if (!Object.keys(data).length) return deal;
+  data.lastActivityAt = new Date();
+  const updated = await db.deal.update({ where: { id: dealId }, data });
+  await logActivity({
+    actorId: actor.id,
+    actorName: actor.name,
+    entityType: "deal",
+    entityId: dealId,
+    action: input.archive ? "archived" : "updated",
+    meta: { fields: Object.keys(data).filter((k) => k !== "lastActivityAt") },
+    clientId: deal.clientId,
+  });
+  return updated;
+}
+
+export function isStale(deal: { lastActivityAt: Date; stage: string }, now = new Date(), days = STALE_DEAL_DAYS) {
+  const closed = ["won", "lost", "completed", "paid"].includes(deal.stage);
+  return !closed && now.getTime() - deal.lastActivityAt.getTime() > days * 24 * 3600 * 1000;
+}

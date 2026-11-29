@@ -5,16 +5,14 @@ import { cache } from "react";
 import { db } from "./db";
 import type { Role } from "./constants";
 import { BRAND } from "./brand";
+import { sessionSecret } from "./env";
+import { safeEqual } from "./secure";
 
 const COOKIE_NAME = `${BRAND.slug}_session`;
 const SESSION_DAYS = 14;
 
-function secret() {
-  return process.env.SESSION_SECRET || "dev-secret-do-not-use-in-prod";
-}
-
 function sign(value: string) {
-  return createHmac("sha256", secret()).update(value).digest("hex").slice(0, 32);
+  return createHmac("sha256", sessionSecret()).update(value).digest("hex").slice(0, 32);
 }
 
 export async function hashPassword(password: string) {
@@ -37,6 +35,19 @@ export async function createSession(userId: string) {
     expires: expiresAt,
     path: "/",
   });
+}
+
+/** Signs a user out everywhere (e.g. after a password change or reset). */
+export async function revokeAllSessions(userId: string) {
+  await db.session.deleteMany({ where: { userId } });
+}
+
+export const MIN_PASSWORD_LENGTH = 10;
+
+export function passwordProblem(password: string): string | null {
+  if (password.length < MIN_PASSWORD_LENGTH) return `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
+  if (password.length > 200) return "Password is too long.";
+  return null;
 }
 
 export async function destroySession() {
@@ -69,7 +80,7 @@ export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   const raw = jar.get(COOKIE_NAME)?.value;
   if (!raw) return null;
   const [token, sig] = raw.split(".");
-  if (!token || sig !== sign(token)) return null;
+  if (!token || !sig || !safeEqual(sig, sign(token))) return null;
   const session = await db.session.findUnique({
     where: { token },
     include: { user: { include: { roleAssignments: true } } },

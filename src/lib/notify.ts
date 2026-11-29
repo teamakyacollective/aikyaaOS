@@ -1,9 +1,14 @@
 import { db } from "./db";
+import { sendEmail } from "./email";
+import { sendWhatsApp } from "./whatsapp";
+import { appUrl } from "./env";
+import { BRAND } from "./brand";
 
-// Notification fan-out. In-app notifications are stored; email/WhatsApp are
-// provider stubs — plug in your email/Slack provider here.
-// Each external send is recorded as a Notification row with its channel so
-// the wiring is observable before a provider is connected.
+// Notification fan-out. Every notification is stored as a Notification row
+// per channel (so delivery is auditable); in-app rows power the Inbox, and
+// email/WhatsApp are dispatched through the pluggable providers in
+// src/lib/email.ts and src/lib/whatsapp.ts. A failed external send never
+// blocks the in-app notification.
 
 export interface NotifyInput {
   userId: string;
@@ -26,11 +31,27 @@ export async function notify(input: NotifyInput) {
       channel,
     })),
   });
-  // Provider stub: when WATI/Twilio/SMTP are configured, dispatch here.
+
   const external = channels.filter((c) => c !== "in_app");
-  if (external.length && process.env.NODE_ENV === "development") {
-    console.log(`[notify:${external.join(",")}] -> user ${input.userId}: ${input.title}`);
-  }
+  if (!external.length) return;
+  const user = await db.user.findUnique({ where: { id: input.userId }, select: { email: true, phone: true, archivedAt: true } });
+  if (!user || user.archivedAt) return;
+  const link = input.link ? `${appUrl()}${input.link}` : null;
+  const text = [input.body, link].filter(Boolean).join("\n\n");
+
+  await Promise.all(
+    external.map(async (channel) => {
+      try {
+        if (channel === "email") {
+          await sendEmail({ to: user.email, subject: `[${BRAND.productName}] ${input.title}`, text: text || input.title });
+        } else if (channel === "whatsapp" && user.phone) {
+          await sendWhatsApp(user.phone, `${input.title}${text ? `\n${text}` : ""}`);
+        }
+      } catch (err) {
+        console.error(`[notify:${channel}] failed for user ${input.userId}:`, err);
+      }
+    }),
+  );
 }
 
 export async function notifyMany(userIds: string[], input: Omit<NotifyInput, "userId">) {

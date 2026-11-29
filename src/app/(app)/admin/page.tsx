@@ -8,6 +8,7 @@ import VerticalEditor from "./VerticalEditor";
 import LadderEditor from "./LadderEditor";
 import { ROLES, ROLE_LABELS, ESCALATION_ACTION_LABELS } from "@/lib/constants";
 import { BRAND } from "@/lib/brand";
+import ResetPasswordButton from "./ResetPasswordButton";
 
 export const dynamic = "force-dynamic";
 
@@ -123,6 +124,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                     {u.roleAssignments.map((r) => `${ROLE_LABELS[r.role as keyof typeof ROLE_LABELS] ?? r.role} @ ${scopeName(r.scopeType, r.scopeId)}`).join(" · ") || "no roles"}
                   </p>
                 </div>
+                <ResetPasswordButton userId={u.id} />
                 <Link href={`/people/${u.id}`} className="text-xs text-brand-600 hover:underline">sheet →</Link>
               </div>
             ))}
@@ -134,8 +136,9 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
             fields={[
               { name: "name", label: "Name", required: true },
               { name: "email", label: "Email", type: "email", required: true },
-              { name: "password", label: "Password (min 8 chars)", type: "password", required: true },
+              { name: "password", label: "Initial password (min 10 chars)", type: "password", required: true },
               { name: "title", label: "Title" },
+              { name: "phone", label: "WhatsApp number", placeholder: "+919876543210", hint: "International format. Used for escalation alerts." },
               { name: "capacityHours", label: "Weekly capacity (h)", type: "number", defaultValue: 40, min: 0 },
               {
                 name: "role", label: "Role", type: "select", required: true,

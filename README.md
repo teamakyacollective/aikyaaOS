@@ -10,15 +10,21 @@ Ships with **no demo data** — you create your own clients, projects, and peopl
 
 ## Quick start
 
+Needs Node 20.9+ and Docker (for the local Postgres database).
+
 ```bash
 npm install
-cp .env.example .env        # set SESSION_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD
-npm run db:setup            # push schema + create verticals, templates, and your admin account
+cp .env.example .env        # defaults work for local dev
+npm run db:up               # start Postgres (docker-compose.yml)
+npm run db:setup            # apply migrations + create verticals, templates, and your admin account
 npm run dev                 # http://localhost:3000
 ```
 
 Sign in with the `ADMIN_EMAIL` / `ADMIN_PASSWORD` you set in `.env` (defaults to
-`admin@example.com` / `changeme123` — change both before you deploy anywhere).
+`admin@example.com` / `changeme123`), then change it under **Account**.
+
+**Going live?** See [DEPLOYMENT.md](DEPLOYMENT.md) for hosting options,
+required secrets, backups and monitoring.
 
 ## Making it yours
 
@@ -64,6 +70,7 @@ Products, Internal). Rename them in `prisma/seed.ts` before your first
 | **Deadline & Escalation Engine** — no task/ticket/milestone without a due date (API-enforced); T−24h remind → T cross OVERDUE+PM → T+24h CEO → T+48h review + lock edits; sweeps every 60s | engine: `src/lib/escalation.ts` |
 | **Tickets** — change/bug/revision; tasks in the Change Requests vertical, so they hit workload, deadlines, escalations automatically | project → Tickets |
 | **CRM** — service pipeline (Won → one-click convert to Client+Project) and brand pipeline (Signed → fulfillment project); stale-deal detection | `/deals` |
+| **Account** — change your password; admins can send reset links; self-serve "Forgot password?" by email | `/account` |
 | **Asset Hub & Brand Kit** — link-based assets with metadata, chaining (footage → master → variation), deliverables auto-archive on terminal stage, access vault (who-has-what, never passwords) | client page |
 | **Workload** — estimates vs capacity per person per week, green/amber/red, shown at assignment time | `/workload` |
 | **Task sheets & reports** — filterable live sheets, CSV export, stage-duration analytics from the activity log | `/reports` |
@@ -83,18 +90,18 @@ Products, Internal). Rename them in `prisma/seed.ts` before your first
 ## Stack
 
 - **Next.js 15** (App Router, TypeScript) — one deployable app, responsive by default (v1 is mobile-web, no native apps)
-- **Prisma + SQLite** for dev — schema is Postgres-compatible; switch `datasource` provider + `DATABASE_URL` for production
+- **Prisma + PostgreSQL** everywhere, with versioned migrations in `prisma/migrations`
 - **Tailwind CSS** — no component library, fast loads
-- Sessions: HMAC-signed cookie + DB session table, bcrypt passwords
+- Sessions: HMAC-signed cookie + DB session table, bcrypt passwords, DB-backed sign-in rate limiting
+- Uploads: local disk or any S3-compatible bucket (`src/lib/storage.ts`)
 - **Escalation engine**: in-process 60s sweep (`src/instrumentation.ts`) *and* an idempotent external-cron endpoint `POST /api/cron/escalations` (guard with `CRON_SECRET`) — both satisfy the "fires within 5 minutes" requirement
-- Email/WhatsApp channels are recorded per-notification and stubbed — plug in your own provider in `src/lib/notify.ts`
+- Email (console / Resend / SMTP) and WhatsApp (console / Twilio) are pluggable providers — `src/lib/email.ts`, `src/lib/whatsapp.ts`
 
 ## Production notes
 
-- Use PostgreSQL: set `DATABASE_URL`, change `provider = "postgresql"` in `prisma/schema.prisma`, run `prisma migrate deploy`.
-- Revoke `UPDATE`/`DELETE` on `ActivityLog` for the app's DB user — the append-only guarantee then holds at the DB-permission level too .
-- Set a strong `SESSION_SECRET`, run daily backups, retain `ActivityLog` at audit grade.
-- Serverless hosts: schedule `POST /api/cron/escalations` every minute instead of relying on the in-process interval.
+See [DEPLOYMENT.md](DEPLOYMENT.md). In short: Postgres, strong secrets (the app
+refuses to start without them), `APP_URL`, an email provider, persistent or S3
+storage for uploads, daily backups, and `/api/health` for uptime checks.
 
 ## Scripts
 
@@ -102,6 +109,12 @@ Products, Internal). Rename them in `prisma/seed.ts` before your first
 |---|---|
 | `npm run dev` | dev server |
 | `npm run build && npm start` | production |
-| `npm run db:setup` | push schema + first-run setup (skips if already set up; delete `prisma/dev.db` to start over) |
+| `npm run db:up` | start local Postgres in Docker |
+| `npm run db:setup` | apply migrations + first-run setup (skips setup if already done) |
+| `npm run db:migrate` | create a new migration after editing `prisma/schema.prisma` |
+| `npm run db:deploy` | apply pending migrations (production) |
+| `npm run db:reset` | wipe and recreate the local dev database |
+| `npm test` | unit tests; set `TEST_DATABASE_URL` to an empty database to include DB tests |
+| `npm run backup` | gzipped `pg_dump` of `DATABASE_URL` |
 | `npm run escalations:run` | one-off escalation sweep from the CLI |
 | `npm run typecheck` | TypeScript check |

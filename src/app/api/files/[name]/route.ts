@@ -1,34 +1,29 @@
-import { promises as fs } from "fs";
 import path from "path";
 import { NextResponse } from "next/server";
-import { withUser } from "@/lib/api";
-import { ForbiddenError, ValidationError } from "@/lib/tasks";
+import { withUser, requireFinanceUnlocked } from "@/lib/api";
+import { ValidationError } from "@/lib/tasks";
+import { storage, safeKey } from "@/lib/storage";
+import { UPLOAD_TYPES } from "@/lib/uploads";
 
-const UPLOAD_DIR = path.join(process.cwd(), "uploads");
-const TYPES: Record<string, string> = {
-  ".pdf": "application/pdf",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-};
-
-// Serves uploaded invoice files. Finance/CEO only — same audience as the
-// Money section.
+// Serves uploaded invoice files. Finance/CEO only (with the Money section
+// unlocked) — same audience as the Money section.
 export const GET = withUser(async (_req, user, params) => {
-  if (!user.isCeo && !user.isFinance) {
-    throw new ForbiddenError("Only Finance or CEO/Ops can download invoice files.");
+  await requireFinanceUnlocked(user);
+  let name: string;
+  try {
+    name = safeKey(params.name); // no traversal
+  } catch {
+    throw new ValidationError("File not found.");
   }
-  const name = path.basename(params.name); // no traversal
-  const full = path.join(UPLOAD_DIR, name);
-  const data = await fs.readFile(full).catch(() => null);
+  const data = await storage().get(name);
   if (!data) throw new ValidationError("File not found.");
-  const type = TYPES[path.extname(name).toLowerCase()] ?? "application/octet-stream";
-  return new NextResponse(data, {
+  const type = UPLOAD_TYPES[path.extname(name).toLowerCase()] ?? "application/octet-stream";
+  return new NextResponse(new Uint8Array(data), {
     headers: {
       "Content-Type": type,
       "Content-Disposition": `inline; filename="${name}"`,
       "Cache-Control": "private, max-age=3600",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 });

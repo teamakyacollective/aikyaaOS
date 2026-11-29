@@ -1,7 +1,7 @@
 import { withUser, ok, body, requireCeo } from "@/lib/api";
 import { db } from "@/lib/db";
 import { logActivity } from "@/lib/activity";
-import { hashPassword } from "@/lib/auth";
+import { hashPassword, passwordProblem } from "@/lib/auth";
 import { ValidationError } from "@/lib/tasks";
 import { ROLES } from "@/lib/constants";
 
@@ -12,13 +12,15 @@ export const POST = withUser(async (req, user) => {
     email: string;
     password: string;
     title?: string;
+    phone?: string;
     capacityHours?: number;
     role: string;
     scopeType: string;
     scopeId: string;
   }>(req);
   if (!input.name?.trim() || !input.email?.trim()) throw new ValidationError("Name and email required.");
-  if (!input.password || input.password.length < 8) throw new ValidationError("Password must be at least 8 characters.");
+  const problem = passwordProblem(String(input.password ?? ""));
+  if (problem) throw new ValidationError(problem);
   if (!ROLES.includes(input.role as never)) throw new ValidationError("Invalid role.");
   const email = input.email.trim().toLowerCase();
   if (await db.user.findUnique({ where: { email } })) throw new ValidationError("Email already in use.");
@@ -30,6 +32,7 @@ export const POST = withUser(async (req, user) => {
       email,
       passwordHash: await hashPassword(input.password),
       title: input.title?.trim() || null,
+      phone: input.phone?.trim() || null,
       capacityHours: input.capacityHours ?? 40,
       avatarColor: colors[Math.floor(Math.random() * colors.length)],
       roleAssignments: {

@@ -21,6 +21,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     const pending = pendingApprovalCount();
     items.push({ href: "/approvals", label: pending > 0 ? `Approvals (${pending})` : "Approvals", icon: "✓" });
   }
+  if (user.isCeo || user.isLead || user.isSales) items.push({ href: "/deals", label: "Deals", icon: "◇" });
   if (user.isCeo || user.isLead) items.push({ href: "/workload", label: "Workload", icon: "▥" });
   if (user.isCeo || user.isFinance) items.push({ href: "/invoices", label: "Money", icon: "$" });
   if (user.isCeo || user.isLead || user.isFinance) items.push({ href: "/reports", label: "Reports", icon: "≡" });
@@ -28,6 +29,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   if (user.isCeo) items.push({ href: "/activity", label: "Activity Log", icon: "⧗" });
   if (user.isCeo) items.push({ href: "/admin", label: "Admin", icon: "⚙" });
   items.push({ href: "/notifications", label: unread > 0 ? `Inbox (${unread})` : "Inbox", icon: "◨" });
+  items.push({ href: "/account", label: "Account", icon: "◐" });
 
   return (
     <div className="min-h-screen md:ml-60">
